@@ -9,7 +9,7 @@ import time
 
 from attachments import payload_from
 from bridge import TelegramError, permitted
-from message_format import plain_chunks
+from message_format import plain_chunks, utf16_size
 
 
 LOG = logging.getLogger('codex_telegram_questions')
@@ -285,7 +285,7 @@ class ChoiceQuestions:
                 or not self.router.thread_allowed(question['thread_id'])):
             # Terminal cards retain questions/answers even after a rebind.
             raise ChoiceError('不再允许更新此问题。')
-        keyboard, tokens = [], []
+        keyboard, tokens, highlights = [], [], []
         if state in ACTIVE:
             item = question['questions'][position]
             text = f"Codex 需要你的选择 · {position + 1}/{len(question['questions'])}\n\n{item['title']}"
@@ -302,10 +302,20 @@ class ChoiceQuestions:
             if question.get('reason'):
                 text += '\n\n' + question['reason']
         else:
-            text = 'Codex 问题\n\n'
-            text += '\n\n'.join(item['title'] + ('\n已选择：' + question['answers'][index]
-                                                if index < len(question['answers']) else '')
-                                for index, item in enumerate(question['questions']))
+            text = 'Codex 问题'
+            offset = utf16_size(text)
+            for index, item in enumerate(question['questions']):
+                title = '\n\n' + item['title']
+                text += title
+                offset += utf16_size(title)
+                if index < len(question['answers']):
+                    answer = question['answers'][index]
+                    prefix = '\n✓ 已选择：'
+                    text += prefix + answer
+                    offset += utf16_size(prefix)
+                    length = utf16_size(answer)
+                    highlights.append((offset, length))
+                    offset += length
             text += '\n\n' + {'answered': '已提交给原 Codex 会话。', 'resolved': '此问题已处理。',
                     'expired': '此问题已失效。', 'uncertain': '提交或发送结果尚未确认，请在 Codex 客户端查看。'}[state]
             if question.get('reason'):
@@ -313,6 +323,13 @@ class ChoiceQuestions:
         text = next(plain_chunks(text, 3800))
         params = {'chat_id': question['chat_id'], 'text': text,
                   'reply_markup': {'inline_keyboard': keyboard}}
+        if highlights:
+            # Telegram entity offsets are UTF-16 units and must fit the sent chunk.
+            visible = utf16_size(text)
+            entities = [{'type': 'bold', 'offset': offset, 'length': min(length, visible - offset)}
+                        for offset, length in highlights if offset < visible and length]
+            if entities:
+                params['entities'] = entities
         editing = bool(question['message_id'])
         if editing:
             params['message_id'] = question['message_id']

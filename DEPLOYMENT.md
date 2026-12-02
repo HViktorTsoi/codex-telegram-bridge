@@ -57,6 +57,17 @@ General 与 Development 使用各自的状态目录和 tmux 会话名；`stop`�
 
 tmux 守护不代表机器重启后的自动启动；需要此能力时按 README 的独立用户服务示例配置实际宿主。Docker 部署的监测应在接收器所在容器内核验进程和锁，不应将容器内写入的同名 systemd 路径误当成宿主服务已安装。故障监测不会重启发生 401、409 的接收器，也不启动 Codex 模型。
 
+## 开机恢复与验证
+
+2026-11-27，Zbox 重启后 Codex 守护进程未启动，主 Bot 缺少接收器自启服务。Media 接收器先于 Codex 和告警监测就绪，出现收信进程存在、会话无法连接、启动命令报告监测未就绪的情况。恢复时先使用已配置的 `with-proxy` 启动 Codex，再启动主 Bot 并等待 Media 原进程重新连接。
+
+- **Zbox**：宿主代理服务开机启动。用户服务 `codex-app-server-startup.service` 等待 `with-proxy` 的代理监听，再启动 Codex 并验证本地控制套接字的 `initialize` 请求。`codex-telegram.service` 和 `codex-telegram-media.service` 均依赖此前置服务，桥接与告警各自直连 Telegram。三个启动服务均已启用，用户管理器可在登录前运行。2026-12-02 已验证单元依赖、控制套接字和收信状态，冷启动仍待下一次计划重启验证。
+- **R7000P**：Docker 随宿主开机启动。`IDE` 容器和容器内三个接收器目前需要手动恢复。先登录宿主，确保用户 D-Bus 和桌面运行目录可用，再执行 `docker start IDE`，以原用户进入容器，从交互式 zsh 执行 `with-proxy /usr/local/bin/codex app-server daemon start`。确认 Codex 已就绪后，在直连环境用各实例原有的 `--state-dir` 和 `--session-name` 执行 `manage.py start`。如需自动恢复，应从宿主按「用户运行环境 → IDE → Codex 就绪 → 接收器」安排启动，单独添加 Docker 重启策略无法验证其绑定挂载与后续依赖。
+
+Zbox 若在开机等待窗口内无法连接代理，先确认宿主代理监听已恢复，再以普通 `systemctl --user start` 补启动 Codex 和两个桥接单元。进一步自动化时，可为这个启动失败场景补上有界的依赖重试，并在计划重启中验收。
+
+恢复后核对 Codex 守护进程状态、控制套接字、各 Bot 的 `last_poll_at`、绑定话题的 `connected` 和告警健康。`active (exited)` 表示启动单元已运行完毕，接收器和 Codex 的实际状态要分别核验。`manage.py start` 返回 2 时检查独立告警服务，同时核实已启动的接收器是否正常。诊断应先读状态和日志，计划中的冷启动测试应安排在会话空闲时。
+
 ## 呈现配置与旧实例迁移
 
 话题模式参考 [config.topics.example.json](config.topics.example.json)。新话题实例默认采用累计正文与持久按钮状态栏；部署或统一迁移时，仍建议将以下三项明确合并到原有私有 `config.json` 顶层：
