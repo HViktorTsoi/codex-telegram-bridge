@@ -178,14 +178,44 @@ class QuestionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.panel()['reply_markup']['inline_keyboard'], [])
 
     async def test_multiple_questions_advance_and_submit_all_answers_together(self):
-        panel = await self.show(2)
-        await self.click(panel, '2. 乙')
+        chosen = ['🚀 乙_*', '甲 <确认>']
+        questions = [{'title': '📌 第一题', 'options': ['甲', chosen[0]]},
+                     {'title': '🗳 第二题', 'options': [chosen[1], '乙']}]
+        await self.ui.observe(self.bridge, 'turn-1', self.item(questions=questions))
+        await self.ui.flush_one()
+        panel = self.panel()
+        self.assertNotIn('entities', panel)
+        await self.click(panel, '2. ' + chosen[0])
         self.assertEqual(self.native, [])
         self.assertIn('2/2', self.panel()['text'])
-        await self.click(self.panel(), '1. 甲')
-        self.assertEqual(self.native[0][2], ['乙', '甲'])
+        await self.click(self.panel(), '1. ' + chosen[1])
+        self.assertEqual(self.native[0][2], chosen)
+        final = self.panel()
+        self.assertEqual(final['message_id'], panel['message_id'])
+        self.assertEqual(final['text'].count('✓ 已选择：'), 2)
+        encoded = final['text'].encode('utf-16-le')
+        bold = [encoded[2 * entity['offset']:2 * (entity['offset'] + entity['length'])].decode('utf-16-le')
+                for entity in final['entities'] if entity['type'] == 'bold']
+        self.assertEqual(bold, chosen)
+        self.assertNotIn('parse_mode', final)
         await self.click(panel)
         self.assertEqual(len(self.native), 1)
+
+    async def test_bold_answer_is_clipped_to_the_visible_utf16_chunk(self):
+        await self.show()
+        await self.click(label='自行输入')
+        prompt = self.messages[self.sequence]
+        answer = '🚀' * 2200
+        await self.answer_prompt(prompt, answer)
+        await self.ui.flush_one()
+        result = self.panel()
+        entity, = result['entities']
+        self.assertEqual(entity['type'], 'bold')
+        self.assertEqual(entity['offset'] + entity['length'], utf16_size(result['text']))
+        self.assertLess(entity['length'], utf16_size(answer))
+        shown = result['text'].encode('utf-16-le')[2 * entity['offset']:].decode('utf-16-le')
+        self.assertEqual(shown, '🚀' * (entity['length'] // 2))
+        self.assertEqual(self.native[0][2], [answer])
 
     async def test_sync_uses_rpc_response_and_exact_question_id(self):
         await self.sync(73)
