@@ -107,7 +107,7 @@ class SessionPicker:
                             (token, str(chat_id), topic_id, action, json.dumps(data), time.time() + 900))
         return {'text': clean_name(label, 55), 'callback_data': 'ui:' + token}
 
-    async def panel(self, update, text, rows, *, topic_id=None):
+    async def panel(self, update, text, rows, *, topic_id=None, disable_link_preview=False):
         callback = update.get('callback_query')
         origin = callback['message'] if callback else update['message']
         chat_id = str(origin['chat']['id'])
@@ -115,6 +115,8 @@ class SessionPicker:
         keyboard = [[self._button(chat_id, topic_id, *entry) for entry in row] for row in rows]
         tokens = [b['callback_data'][3:] for row in keyboard for b in row]
         params = {'chat_id': chat_id, 'text': text, 'reply_markup': {'inline_keyboard': keyboard}}
+        if disable_link_preview:
+            params['link_preview_options'] = {'is_disabled': True}
         if callback and (origin.get('message_thread_id') or None) == topic_id:
             params['message_id'] = origin['message_id']
             try:

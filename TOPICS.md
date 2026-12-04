@@ -203,6 +203,11 @@ ForceReply prompt supply a name; `/cancel` or the cancel button exits. Names
 must be visible, single-line, at most 90 UTF-16 units and unique among other
 bound conversations on this host.
 
+The confirmation and resume cards identify the target Bot. For conversations
+created from All, they show a short excerpt of the first task from the original
+message, with links and common credential formats masked. The excerpt follows
+the same native session when its Telegram topic is recreated.
+
 Confirmation updates `thread/name/set`, verifies the same native ID, calls
 `editForumTopic` on the existing topic ID, then saves local metadata. It never
 starts a model turn or changes the IDs, history, active work, model, permissions,
