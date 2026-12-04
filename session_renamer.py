@@ -100,15 +100,24 @@ class SessionRenamer:
         with self.db:
             self.db.execute("UPDATE ui_rename_prompts SET state='expired' WHERE rename_id=? AND state='active'", (rename_id,))
 
+    @staticmethod
+    def _topic(update):
+        origin = update.get('callback_query', {}).get('message') or update['message']
+        return origin.get('message_thread_id') or None
+
     async def _panel(self, update, text, rows, draft=None):
         if draft:
             self._target(draft)
         if utf16_size(text) > 3800:
             text = next(plain_chunks(text, 3700)) + '\n（显示已截断。）'
-        if draft and draft['panel_id'] and not update.get('callback_query'):
+        topic_id = self._topic(update)
+        # A validated name reply belongs to its prompt's route. A fresh
+        # command can reopen an older draft whose saved panel lived elsewhere.
+        if draft and draft['panel_id'] and self.is_reply(update):
             update = {'callback_query': {'message': {'message_id': draft['panel_id'],
-                                                    'chat': {'id': int(draft['chat_id'])}}}}
-        result = await self.picker.panel(update, text, rows)
+                                                    'chat': {'id': int(draft['chat_id'])},
+                                                    'message_thread_id': topic_id}}}
+        result = await self.picker.panel(update, text, rows, topic_id=topic_id)
         if draft:
             self._save(draft['id'], panel_id=result['message_id'])
         return result
@@ -187,12 +196,16 @@ class SessionRenamer:
         text = PROMPT_TITLE + '\n请输入新名称（最多 90 个字符）。回复 /cancel 取消。'
         if error:
             text += '\n\n' + error
-        result = await self.router.telegram.call('sendMessage', chat_id=draft['chat_id'], text=text,
+        topic_id = self._topic(update)
+        route = {'chat_id': draft['chat_id']}
+        if topic_id:
+            route['message_thread_id'] = topic_id
+        result = await self.router.telegram.call('sendMessage', **route, text=text,
                                                  reply_markup={'force_reply': True, 'selective': True,
                                                                'input_field_placeholder': '新会话名称'})
         with self.db:
             self.db.execute('INSERT INTO ui_rename_prompts VALUES(?,?,?,?,?,?)',
-                            (draft['chat_id'], result['message_id'], None, draft['id'], 'active', self.clock() + self.TTL))
+                            (draft['chat_id'], result['message_id'], topic_id, draft['id'], 'active', self.clock() + self.TTL))
 
     async def reply(self, update):
         message = update['message']
@@ -317,7 +330,11 @@ class SessionRenamer:
                 raise BindingError('原话题已经失效，已停止同步；请从 /sessions 重建话题后核对名称。') from None
             self._save(draft['id'], error=type(error).__name__)
             return await self.pending_panel(update, self._draft(draft['id']))
-        target = self.router.targets[binding['key']]
+        return await self.finished(update, self.router.targets[binding['key']])
+
+    async def finished(self, update, target):
+        if self._topic(update):
+            return await self._panel(update, f"已同步 Codex 会话和 Telegram 话题名称\n{target['name']}", [])
         return await self.picker.bound_panel(update, target)
 
     async def handle(self, update, action, data):
@@ -333,7 +350,7 @@ class SessionRenamer:
         if draft['stage'] == 'done':
             target = self.router.targets.get(json.loads(draft['binding_json'])['key'])
             if target:
-                return await self.picker.bound_panel(update, target)
+                return await self.finished(update, target)
             raise BindingError('原会话已不在绑定列表中，请重新打开 /sessions。')
         if draft['stage'] in ('cancelled', 'blocked'):
             raise BindingError('此改名流程已取消或停止，请重新选择会话。')

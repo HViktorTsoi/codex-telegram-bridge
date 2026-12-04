@@ -239,21 +239,79 @@ class RenamerTests(unittest.IsolatedAsyncioTestCase):
         review = self.panel()
         self.assertIn('命令改名', review['text'])
         self.assertIn('instagram-native', review['text'])
+        self.assertEqual(review.get('message_thread_id'), 22)
+        wrong_topic = self.callback(review, '确认改名')
+        token = wrong_topic['callback_query']['data'][3:]
+        button = self.router.store.db.execute('SELECT topic_id,message_id FROM ui_buttons WHERE token=?', (token,)).fetchone()
+        self.assertEqual(tuple(button), (22, review['message_id']))
+        wrong_topic['callback_query']['message'].pop('message_thread_id')
+        self.router.ingest(wrong_topic)
+        await self.drain()
         self.assertEqual(self.writes, [])
         await self.click(review, '确认改名')
         self.assert_titles('命令改名', key='instagram', tid='instagram-native', topic=22)
+        self.assertEqual(self.panel().get('message_thread_id'), 22)
+        self.assertTrue(all(params.get('message_thread_id') == 22 for method, params in self.telegram.calls
+                            if method == 'sendMessage'))
+
+    async def test_topic_name_prompt_and_reply_keep_confirmation_in_the_topic(self):
+        await self.send('/rename', topic=22)
+        input_panel, prompt = self.panel(), self.prompt()
+        self.assertEqual(input_panel.get('message_thread_id'), 22)
+        self.assertEqual(prompt.get('message_thread_id'), 22)
+        saved_prompt = self.router.store.db.execute('SELECT topic_id FROM ui_rename_prompts WHERE message_id=?',
+                                                   (prompt['message_id'],)).fetchone()
+        self.assertEqual(saved_prompt[0], 22)
+
+        await self.answer(prompt, '从 All 回复的名称', topic=None)
+        self.assertEqual(self.router.store.db.execute('SELECT state FROM ui_rename_prompts').fetchone()[0], 'active')
+        self.assertEqual(self.writes, [])
+        await self.answer(prompt, '从话题回复的名称', topic=22)
+        review = self.panel()
+        self.assertEqual(review.get('message_thread_id'), 22)
+        self.assertIn('从话题回复的名称', review['text'])
+        self.assertEqual(self.writes, [])
+        await self.click(review, '确认改名')
+        self.assert_titles('从话题回复的名称', key='instagram', tid='instagram-native', topic=22)
+        self.assertEqual(self.panel().get('message_thread_id'), 22)
+
+    async def test_topic_rename_cancel_and_invalid_name_feedback_stay_in_topic(self):
+        await self.send('/rename', topic=22)
+        first_prompt = self.prompt()
+        await self.answer(first_prompt, '会议记录', topic=22)
+        next_prompt = self.prompt()
+        self.assertNotEqual(first_prompt['message_id'], next_prompt['message_id'])
+        self.assertEqual(next_prompt.get('message_thread_id'), 22)
+        self.assertIn('同名会话', next_prompt['text'])
+        await self.answer(next_prompt, '/cancel', topic=22)
+        self.assertIn('已取消改名', self.panel()['text'])
+        self.assertEqual(self.panel().get('message_thread_id'), 22)
+        self.assert_titles('Instagram', key='instagram', tid='instagram-native', topic=22)
+        self.assertEqual(self.writes, [])
+
+    async def test_topic_command_error_notice_uses_the_command_topic(self):
+        self.router.catalog_call = AsyncMock(side_effect=ConnectionError('catalog unavailable'))
+        update = await self.send('/rename 新名称', topic=22)
+        notice = self.router.store.db.execute('SELECT topic_id FROM notices WHERE id=?', (update['update_id'],)).fetchone()
+        self.assertEqual(notice[0], 22)
+        self.assertEqual(self.writes, [])
 
     async def test_all_command_has_target_chooser_and_no_default(self):
         await self.send('/rename', topic=None)
         chooser = self.panel()
+        self.assertIsNone(chooser.get('message_thread_id'))
         buttons = str(chooser.get('reply_markup'))
         self.assertIn('会议记录', buttons)
         self.assertIn('Instagram', buttons)
         self.assertEqual(self.writes, [])
         self.assertFalse(any(m.get('reply_markup', {}).get('force_reply') for m in self.telegram.messages.values()))
         await self.click(chooser, 'Instagram')
-        await self.answer(self.prompt(), 'All 选中的名字')
+        prompt = self.prompt()
+        self.assertIsNone(prompt.get('message_thread_id'))
+        await self.answer(prompt, 'All 选中的名字')
+        self.assertIsNone(self.panel().get('message_thread_id'))
         await self.click(self.panel(), '确认改名')
+        self.assertIsNone(self.panel().get('message_thread_id'))
         self.assert_titles('All 选中的名字', key='instagram', tid='instagram-native', topic=22)
 
     async def test_native_response_lost_resumes_same_name_without_new_session(self):
@@ -291,9 +349,11 @@ class RenamerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job['state'], 'done')
         self.assertEqual(self.router.store.db.execute('SELECT COUNT(*) FROM ui_renames').fetchone()[0], 1)
         self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.panel().get('message_thread_id'), 11)
         await self.click(self.panel(), '继续同步名称')
         self.assert_titles('继续同一项改名')
         self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.panel().get('message_thread_id'), 11)
 
     async def test_config_commit_failure_resumes_without_repeating_remote_renames(self):
         review = await self.review('配置新名称')

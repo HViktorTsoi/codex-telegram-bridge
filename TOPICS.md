@@ -196,8 +196,9 @@ recorded as Telegram access.
 For a bound conversation, choose **修改名称** in its `/sessions` detail panel,
 reply to the exact name prompt, and select **确认改名**. `/rename` in a bound
 topic selects that conversation; `/rename <new name>` goes directly to review.
-In All, either form first asks for a target without choosing a default. Rename
-prompts and management panels appear in All. Only owner replies to the exact
+In either case, input, confirmation and results stay in the originating topic.
+In All, either form first asks for a target and completes the flow in All.
+Only owner replies to the exact
 ForceReply prompt supply a name; `/cancel` or the cancel button exits. Names
 must be visible, single-line, at most 90 UTF-16 units and unique among other
 bound conversations on this host.
