@@ -1,10 +1,13 @@
 """Dim ordinary progress without rewriting canonical text or task controls."""
 import copy
 from html.parser import HTMLParser
+import sqlite3
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bridge import TelegramError
+from markdown_it import MarkdownIt
+from message_format import utf16_size
 from preview_footer import render_footer_markdown
 from test_completion_delivery import ApiError
 import test_persistent_status as harness
@@ -170,6 +173,63 @@ class FooterPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final['rich_message'], {'markdown': body})
         self.assert_status_keyboard(final, '已完成')
         self.assertEqual(self.controls(final), [])
+
+    async def test_live_choices_stay_bold_in_footer_and_normal_previews_only(self):
+        body = '正在检查。\n\n```text\n输出仍是代码块\n```'
+        answer = '🚀 [选择](https://example.com) <b> & *名字*'
+        bridge = self.bridges['a']
+        bridge.questions = Mock()
+        bridge.questions.preview_answers.return_value = [(1, answer)]
+        self.mode()
+        self.output(body)
+        await self.update()
+        bridge.questions.preview_answers.assert_called_once_with(bridge, 'a-work')
+        preview_id = self.state()['message_id']
+        footer = self.preview_html()
+        self.assertIn('<strong>🚀 [选择](https://example.com) &lt;b&gt; &amp; *名字*</strong>', footer)
+        self.assertIn('<footer>正在检查。</footer>', footer)
+        self.assertEqual(ParsedHTML(footer).tags().count('strong'), 1)
+        self.assertNotIn('a', ParsedHTML(footer).tags())
+        self.assert_status_keyboard(self.message(), '正在工作')
+
+        self.mode(style='normal')
+        self.now += 15
+        await self.update()
+        self.assertEqual(self.state()['message_id'], preview_id)
+        plain_style = MarkdownIt().render(self.message()['rich_message']['markdown'])
+        self.assertIn('<strong>🚀 [选择](https://example.com) &lt;b&gt; &amp; *名字*</strong>', plain_style)
+        self.assertEqual(ParsedHTML(plain_style).tags().count('strong'), 1)
+        self.assertEqual(len(self.sends()), 1)
+
+        self.delivery().seal(self.turn(status='completed'))
+        await self.drain()
+        self.assertNotIn(preview_id, self.messages)
+        self.assertEqual(next(iter(self.messages.values()))['rich_message'], {'markdown': body})
+
+    async def test_live_choices_have_readable_plain_fallback_and_keep_recent_progress(self):
+        self.mode()
+        bridge = self.bridges['a']
+        bridge.questions = Mock()
+        bridge.questions.preview_answers.return_value = [(1, '🎯' * 3000)]
+        self.output('旧进度' * 1500 + '\n最新进度')
+        self.failures['sendRichMessage'] = [TelegramError('sendRichMessage', 400, "can't parse rich message")]
+        await self.update()
+        text = self.message()['text']
+        self.assertTrue(text.startswith('✓ 已选择（第 1 题）：' + '🎯' * 70 + '…\n\n'))
+        self.assertTrue(text.endswith('\n最新进度'))
+        self.assertLessEqual(utf16_size(text), self.delivery().LIMIT)
+        self.assertNotIn('rich_message', self.message())
+
+    async def test_answer_lookup_failure_preserves_ordinary_preview(self):
+        self.mode()
+        bridge = self.bridges['a']
+        bridge.questions = Mock()
+        bridge.questions.preview_answers.side_effect = sqlite3.OperationalError('database is locked')
+        self.output('任务仍在进行')
+        with self.assertLogs('codex_telegram_completion', level='WARNING'):
+            await self.update()
+        self.assertIn('<footer>任务仍在进行</footer>', self.preview_html())
+        self.assert_status_keyboard(self.message(), '正在工作')
 
     async def test_quote_to_footer_switch_edits_same_message_then_only_status_markup(self):
         body = '正文不变，使用另一种中途样式。'

@@ -15,10 +15,13 @@ def is_input_echo(key):
     return key.startswith(('main-guard-input:', 'native-user:'))
 
 
+def escape_markdown(text):
+    return PUNCTUATION.sub(lambda match: '\\' + match[0], text)
+
+
 def quote_markdown(text):
     """Quote literal text, including Markdown punctuation and HTML entities."""
-    escaped = PUNCTUATION.sub(lambda match: '\\' + match[0], text)
-    return '> ' + re.sub(r'(\r\n|\r|\n)', lambda match: match[0] + '> ', escaped)
+    return '> ' + re.sub(r'(\r\n|\r|\n)', lambda match: match[0] + '> ', escape_markdown(text))
 
 
 def quote_parts(text, limit=3800):
@@ -51,7 +54,7 @@ def echo_header(text):
 
 
 def display_header(text):
-    return PUNCTUATION.sub(lambda match: '\\' + match[0], text.rstrip('\r\n')) + '\n\n'
+    return escape_markdown(text.rstrip('\r\n')) + '\n\n'
 
 
 def echo_parts(text, limit=3800):

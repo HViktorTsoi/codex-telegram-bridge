@@ -91,6 +91,12 @@ class QuestionTests(unittest.IsolatedAsyncioTestCase):
         rows = self.router.store.db.execute('SELECT message_id FROM choice_questions ORDER BY rowid').fetchall()
         return copy.deepcopy(self.messages[rows[index]['message_id']])
 
+    @staticmethod
+    def bold_text(message):
+        encoded = message['text'].encode('utf-16-le')
+        return [encoded[2 * entity['offset']:2 * (entity['offset'] + entity['length'])].decode('utf-16-le')
+                for entity in message.get('entities', []) if entity['type'] == 'bold']
+
     def row(self, index=0):
         return self.router.store.db.execute('SELECT * FROM choice_questions ORDER BY rowid').fetchall()[index]
 
@@ -187,19 +193,40 @@ class QuestionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('entities', panel)
         await self.click(panel, '2. ' + chosen[0])
         self.assertEqual(self.native, [])
-        self.assertIn('2/2', self.panel()['text'])
-        await self.click(self.panel(), '1. ' + chosen[1])
+        partial = self.panel()
+        self.assertIn('2/2', partial['text'])
+        self.assertEqual(self.bold_text(partial), chosen[:1])
+        await self.click(partial, '1. ' + chosen[1])
         self.assertEqual(self.native[0][2], chosen)
         final = self.panel()
         self.assertEqual(final['message_id'], panel['message_id'])
         self.assertEqual(final['text'].count('✓ 已选择：'), 2)
-        encoded = final['text'].encode('utf-16-le')
-        bold = [encoded[2 * entity['offset']:2 * (entity['offset'] + entity['length'])].decode('utf-16-le')
-                for entity in final['entities'] if entity['type'] == 'bold']
-        self.assertEqual(bold, chosen)
+        self.assertEqual(self.bold_text(final), chosen)
         self.assertNotIn('parse_mode', final)
         await self.click(panel)
         self.assertEqual(len(self.native), 1)
+
+    async def test_preview_answers_follow_only_the_same_topic_and_acknowledged_turn(self):
+        db = self.router.store.db
+        db.execute('CREATE TABLE inbox(client_id TEXT, turn_id TEXT, chat_id TEXT, message_thread_id INTEGER, state TEXT)')
+        self.bridge.store = SimpleNamespace(db=db)
+        beta = self.router.bridges['beta']
+        beta.store = self.bridge.store
+        await self.show(2)
+        question_id = self.row()['id']
+        await self.click(label='2. 乙')
+        self.assertEqual(self.ui.preview_answers(self.bridge, 'turn-1'), [(1, '乙')])
+        self.assertEqual(self.ui.preview_answers(beta, 'turn-1'), [])
+        await self.click()
+        db.execute('INSERT INTO inbox VALUES(?,?,?,?,?)',
+                   ('telegram-choice-' + question_id, 'new-turn', '123', 42, 'dispatching'))
+        self.assertEqual(self.ui.preview_answers(self.bridge, 'new-turn'), [])
+        db.execute("UPDATE inbox SET state='running'")
+        self.assertEqual(self.ui.preview_answers(self.bridge, 'new-turn'), [(1, '乙'), (2, '甲')])
+        self.assertEqual(self.ui.preview_answers(self.bridge, 'unrelated-turn'), [])
+        db.execute('UPDATE inbox SET message_thread_id=99')
+        self.assertEqual(self.ui.preview_answers(self.bridge, 'new-turn'), [])
+        self.assertEqual(self.ui.preview_answers(beta, 'new-turn'), [])
 
     async def test_bold_answer_is_clipped_to_the_visible_utf16_chunk(self):
         await self.show()
