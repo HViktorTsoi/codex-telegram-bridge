@@ -59,6 +59,31 @@ def _questions(values, kind):
     return result if len({row['id'] for row in result}) == len(result) else None
 
 
+def _with_answers(text, entries):
+    highlights = []
+    offset = utf16_size(text)
+    for prefix, answer in entries:
+        text += prefix
+        offset += utf16_size(prefix)
+        if answer is not None:
+            text += answer
+            length = utf16_size(answer)
+            highlights.append((offset, length))
+            offset += length
+    return text, highlights
+
+
+def _partial_answers(answers):
+    return [(f'\n\n✓ 第 {number} 题已选择：', answer) for number, answer in enumerate(answers, 1)]
+
+
+def _bold_entities(text, highlights):
+    # Telegram entity offsets are UTF-16 units and must fit the sent chunk.
+    visible = utf16_size(text)
+    return [{'type': 'bold', 'offset': offset, 'length': min(length, visible - offset)}
+            for offset, length in highlights if offset < visible and length]
+
+
 class ChoiceQuestions:
     TTL = 86400
 
@@ -275,6 +300,37 @@ class ChoiceQuestions:
                 or _questions(params.get('questions'), 'sync') != question['questions']):
             raise ChoiceError('Codex 正在重新连接，或此问题已在客户端处理。请稍后重试当前按钮。')
 
+    def preview_answers(self, bridge, turn_id):
+        binding = self._binding(bridge)
+        chat_id, bot_id = str(self.router.owner), self.router.bot_id
+        try:
+            if self._bridge({**binding, 'chat_id': chat_id, 'bot_id': bot_id}) is not bridge:
+                return []
+        except ChoiceError:
+            return []
+        # An async answer can start a new turn. Attribute it to that turn only
+        # after the exact generated client id has a native acknowledgement.
+        submitted = [row[0].removeprefix('telegram-choice-') for row in bridge.store.db.execute(
+            "SELECT client_id FROM inbox WHERE turn_id=? AND chat_id=? AND message_thread_id=? "
+            "AND client_id LIKE 'telegram-choice-%' AND state IN ('running','done')",
+            (turn_id, chat_id, binding['topic_id']))]
+        where_turn = 'turn_id=?'
+        if submitted:
+            placeholders = ','.join('?' for _ in submitted)
+            where_turn += f" OR (state='answered' AND id IN ({placeholders}))"
+        rows = self.db.execute("SELECT answers,position,state FROM choice_questions WHERE "
+                               "target_key=? AND thread_id=? AND topic_id=? AND chat_id=? AND bot_id=? "
+                               "AND state IN ('active','submitting','answered') AND (" + where_turn + ") ORDER BY rowid",
+                               (binding['target_key'], binding['thread_id'], binding['topic_id'], chat_id, bot_id,
+                                turn_id, *submitted))
+        result = []
+        for row in rows:
+            answers = json.loads(row['answers'])
+            if row['state'] != 'answered':
+                answers = answers[:row['position']]
+            result.extend(enumerate(answers, 1))
+        return result
+
     async def _render(self, row):
         question = self._question(row)
         state, position = question['state'], question['position']
@@ -285,7 +341,7 @@ class ChoiceQuestions:
                 or not self.router.thread_allowed(question['thread_id'])):
             # Terminal cards retain questions/answers even after a rebind.
             raise ChoiceError('不再允许更新此问题。')
-        keyboard, tokens, highlights = [], [], []
+        keyboard, tokens = [], []
         if state in ACTIVE:
             item = question['questions'][position]
             text = f"Codex 需要你的选择 · {position + 1}/{len(question['questions'])}\n\n{item['title']}"
@@ -301,21 +357,16 @@ class ChoiceQuestions:
             keyboard.append([{'text': '自行输入', 'callback_data': 'cq:' + token}])
             if question.get('reason'):
                 text += '\n\n' + question['reason']
+            text, highlights = _with_answers(text, _partial_answers(question['answers']))
         else:
-            text = 'Codex 问题'
-            offset = utf16_size(text)
+            entries = []
             for index, item in enumerate(question['questions']):
                 title = '\n\n' + item['title']
-                text += title
-                offset += utf16_size(title)
                 if index < len(question['answers']):
-                    answer = question['answers'][index]
-                    prefix = '\n✓ 已选择：'
-                    text += prefix + answer
-                    offset += utf16_size(prefix)
-                    length = utf16_size(answer)
-                    highlights.append((offset, length))
-                    offset += length
+                    entries.append((title + '\n✓ 已选择：', question['answers'][index]))
+                else:
+                    entries.append((title, None))
+            text, highlights = _with_answers('Codex 问题', entries)
             text += '\n\n' + {'answered': '已提交给原 Codex 会话。', 'resolved': '此问题已处理。',
                     'expired': '此问题已失效。', 'uncertain': '提交或发送结果尚未确认，请在 Codex 客户端查看。'}[state]
             if question.get('reason'):
@@ -323,13 +374,9 @@ class ChoiceQuestions:
         text = next(plain_chunks(text, 3800))
         params = {'chat_id': question['chat_id'], 'text': text,
                   'reply_markup': {'inline_keyboard': keyboard}}
-        if highlights:
-            # Telegram entity offsets are UTF-16 units and must fit the sent chunk.
-            visible = utf16_size(text)
-            entities = [{'type': 'bold', 'offset': offset, 'length': min(length, visible - offset)}
-                        for offset, length in highlights if offset < visible and length]
-            if entities:
-                params['entities'] = entities
+        entities = _bold_entities(text, highlights)
+        if entities:
+            params['entities'] = entities
         editing = bool(question['message_id'])
         if editing:
             params['message_id'] = question['message_id']
@@ -393,10 +440,16 @@ class ChoiceQuestions:
         if item['options']:
             body += '\n\n' + '\n'.join(f'{index + 1}. {label}' for index, label in enumerate(item['options']))
         title = next(plain_chunks(body, 3300))
+        text = PROMPT_TITLE + f" 第 {question['position'] + 1}/{len(question['questions'])} 题\n" + title
+        text, highlights = _with_answers(text, _partial_answers(question['answers']))
+        instructions = '\n\n请回复这条消息输入答案；也可使用当前问题的选项按钮。/cancel 取消文字输入。'
+        text = next(plain_chunks(text, 3800 - utf16_size(instructions)))
         params = {'chat_id': question['chat_id'], 'message_thread_id': question['topic_id'],
-                  'text': PROMPT_TITLE + f" 第 {question['position'] + 1}/{len(question['questions'])} 题\n" + title
-                          + '\n\n请回复这条消息输入答案；也可使用当前问题的选项按钮。/cancel 取消文字输入。',
+                  'text': text + instructions,
                   'reply_markup': {'force_reply': True, 'selective': True}}
+        entities = _bold_entities(text, highlights)
+        if entities:
+            params['entities'] = entities
         try:
             result = await self.router.telegram.call('sendMessage', **params)
             if not isinstance(result, dict) or not result.get('message_id'):
@@ -456,13 +509,8 @@ class ChoiceQuestions:
                     self._queue_prompt({**question, 'position': question['position'] + 1})
         if not changed:
             raise ChoiceError('这个问题已处理。')
-        note = getattr(bridge, 'note_user_interaction', None)
-        if note is not None:
-            try:
-                note('choice:' + question['id'] + ':' + str(question['position']))
-            except Exception as error:
-                LOG.warning('Question preview interaction failed: %s', type(error).__name__)
         if not final:
+            self._note_preview_answer(bridge, question)
             return
         try:
             if question['kind'] == 'sync':
@@ -493,8 +541,19 @@ class ChoiceQuestions:
                                 (question['id'],))
             raise
         with self.db:
-            self.db.execute("UPDATE choice_questions SET state='answered',dirty=1 WHERE id=? AND state='submitting'",
-                            (question['id'],))
+            saved = self.db.execute("UPDATE choice_questions SET state='answered',dirty=1 "
+                                    "WHERE id=? AND state='submitting'", (question['id'],)).rowcount
+        if saved:
+            self._note_preview_answer(bridge, question)
+
+    @staticmethod
+    def _note_preview_answer(bridge, question):
+        note = getattr(bridge, 'note_user_interaction', None)
+        if note is not None:
+            try:
+                note('choice:' + question['id'] + ':' + str(question['position']))
+            except Exception as error:
+                LOG.warning('Question preview interaction failed: %s', type(error).__name__)
 
     async def _callback(self, update):
         callback, origin = update['callback_query'], self._origin(update)

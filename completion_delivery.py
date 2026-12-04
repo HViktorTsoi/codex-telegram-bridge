@@ -5,18 +5,21 @@ The caller owns native history reads: ``terminal`` only records an intent;
 """
 import asyncio
 import json
+import logging
 import secrets
+import sqlite3
 import time
 
-from message_format import utf16_size
+from message_format import plain_chunks, utf16_size
 from completion_batch import CompletionBatches, ITEM_SEPARATOR
 from completion_status import CompletionStatus
 from completion_preview import CompletionPreview
 from draft_position import StatusDraftPosition
-from input_echo import has_echo, preview_pair
+from input_echo import PREVIEW_NOTE, escape_markdown, has_echo, preview_pair
 
 
 TERMINAL = ('completed', 'failed', 'interrupted')
+LOG = logging.getLogger('codex_telegram_completion')
 
 
 class CompletionDelivery:
@@ -398,13 +401,62 @@ class CompletionDelivery:
     def _body(self, group):
         return self.batches.body(self._body_rows(group))
 
+    @staticmethod
+    def _selection_preview(answers):
+        raw, formatted = [], []
+        budget = 900
+        for number, answer in answers:
+            if not isinstance(answer, str):
+                continue
+            label = f'✓ 已选择（第 {number} 题）：'
+            value = ' '.join(answer.split())
+            if not value:
+                continue
+            excerpt = next(plain_chunks(value, 140))
+            if len(excerpt) < len(value):
+                excerpt += '…'
+            line = f'- {label}**{escape_markdown(excerpt)}**'
+            cost = utf16_size(line) + 1
+            if cost > budget:
+                raw.append('其余选择见题卡。')
+                formatted.append('- 其余选择见题卡。')
+                break
+            budget -= cost
+            raw.append(label + excerpt)
+            formatted.append(line)
+        return '\n'.join(raw), '\n'.join(formatted)
+
     def _preview_body(self, group, heading, started):
         rows = self._body_rows(group)
-        if (self.preview_style in ('status-bar', 'status-draft')
-                and self.store.get('output_format', 'rich') == 'rich' and has_echo(rows)):
-            header = self._preview_text(heading, started, '')
-            return preview_pair(rows, self.LIMIT - utf16_size(header + '\n\n') - 32)
-        return self.batches.body(rows), None
+        if self.preview_style not in ('status-bar', 'status-draft'):
+            return self.batches.body(rows), None
+        rich = self.store.get('output_format', 'rich') == 'rich'
+        questions = getattr(self.bridge, 'questions', None)
+        read_answers = getattr(questions, 'preview_answers', None)
+        selected = selected_rich = ''
+        if read_answers is not None:
+            try:
+                selected, selected_rich = self._selection_preview(read_answers(self.bridge, group['turn_id']))
+            except (sqlite3.Error, TypeError, ValueError) as error:
+                LOG.warning('Choice preview unavailable (%s)', type(error).__name__)
+        if not selected and not (rich and has_echo(rows)):
+            return self.batches.body(rows), None
+        header = self._preview_text(heading, started, '')
+        limit = self.LIMIT - utf16_size(header + '\n\n') - 32
+        if not selected:
+            return preview_pair(rows, limit)
+
+        # Reserve room for the selected answers even when the process log is
+        # long. They belong to this preview only, never the completion outbox.
+        limit -= max(utf16_size(selected), utf16_size(selected_rich)) + 2
+        if rich:
+            body, display = preview_pair(rows, limit)
+            return ('\n\n'.join(filter(None, (selected, body))),
+                    '\n\n'.join(filter(None, (selected_rich, display))))
+        body = self.batches.body(rows)
+        if utf16_size(body) > limit:
+            body = PREVIEW_NOTE + self._tail(body, limit - utf16_size(PREVIEW_NOTE))
+        return '\n\n'.join(filter(None, (selected, body))), None
 
     @staticmethod
     def _tail(text, budget):
