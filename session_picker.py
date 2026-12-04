@@ -107,15 +107,15 @@ class SessionPicker:
                             (token, str(chat_id), topic_id, action, json.dumps(data), time.time() + 900))
         return {'text': clean_name(label, 55), 'callback_data': 'ui:' + token}
 
-    async def panel(self, update, text, rows):
+    async def panel(self, update, text, rows, *, topic_id=None):
         callback = update.get('callback_query')
         origin = callback['message'] if callback else update['message']
         chat_id = str(origin['chat']['id'])
-        topic_id = None  # Management menus live in the main private conversation.
+        # Global management uses All. A rename panel may opt into its origin topic.
         keyboard = [[self._button(chat_id, topic_id, *entry) for entry in row] for row in rows]
         tokens = [b['callback_data'][3:] for row in keyboard for b in row]
         params = {'chat_id': chat_id, 'text': text, 'reply_markup': {'inline_keyboard': keyboard}}
-        if callback and not origin.get('message_thread_id'):
+        if callback and (origin.get('message_thread_id') or None) == topic_id:
             params['message_id'] = origin['message_id']
             try:
                 result = await self.router.telegram.call('editMessageText', **params)
@@ -570,15 +570,19 @@ class SessionPicker:
         update = json.loads(job['payload'])
         callback = update.get('callback_query')
         words = update.get('message', {}).get('text', '').strip().split(maxsplit=1)
+        origin = callback['message'] if callback else update['message']
+        failure_topic = None
         try:
             if not callback:
                 if self.creator.is_reply(update):
                     await self.creator.reply(update)
                 elif self.renamer.is_reply(update):
+                    failure_topic = origin.get('message_thread_id')
                     await self.renamer.reply(update)
                 elif self.guard.is_message(update):
                     await self.guard.present(update)
                 elif words and words[0].split('@')[0].lower() == '/rename':
+                    failure_topic = origin.get('message_thread_id')
                     await self.renamer.command(update)
                 else:
                     await self.home(update)
@@ -589,7 +593,8 @@ class SessionPicker:
                     pass  # Old callback acknowledgements can expire while the durable job is pending.
                 token = callback.get('data', '')
                 button = self.db.execute('SELECT * FROM ui_buttons WHERE token=?', (token[3:],)).fetchone() if token.startswith('ui:') else None
-                origin = callback['message']
+                if button and button['action'].startswith('rename:'):
+                    failure_topic = origin.get('message_thread_id')
                 if (not button or button['expires_at'] < time.time() or button['state'] == 'expired'
                         or button['message_id'] != origin['message_id'] or button['chat_id'] != str(origin['chat']['id'])
                         or button['topic_id'] != (origin.get('message_thread_id') or None)):
@@ -631,9 +636,8 @@ class SessionPicker:
             detail = str(error) if isinstance(error, BindingError) else '暂时无法完成，请稍后发送 /sessions 重试。'
             with self.db:
                 self.db.execute("UPDATE ui_jobs SET state='failed',error=? WHERE id=?", (type(error).__name__, job['id']))
-                origin = callback['message'] if callback else update['message']
                 self.db.execute('INSERT OR IGNORE INTO notices(id,chat_id,topic_id,text) VALUES(?,?,?,?)',
-                                (job['id'], str(origin['chat']['id']), None, detail))
+                                (job['id'], str(origin['chat']['id']), failure_topic or None, detail))
         return True
 
     async def loop(self):
