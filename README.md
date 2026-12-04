@@ -7,7 +7,7 @@
 可以把仓库地址和下列文字发给目标机器上的 agent。私有仓库需要先为该机器或 agent 使用的 GitHub 账号配置读取权限；Bot Token、Telegram 用户 ID 和实际会话绑定不在仓库里，需要在目标机器上配置。环境要求见下方“环境”一节。
 
 ```text
-请部署 https://github.com/HViktorTsoi/codex-telegram-bridge，使用 v0.11.59 或更新的稳定版本。
+请部署 https://github.com/HViktorTsoi/codex-telegram-bridge，使用 v0.11.60 或更新的稳定版本。
 
 先阅读 README.md、DEPLOYMENT.md 和 TOPICS.md，检查目标机器的 Python、tmux 和 Codex 服务。
 复用本机已有 Codex app-server，列出并核对我要绑定的原 session；绑定时保持原 thread ID，不新建或 fork。
@@ -134,6 +134,8 @@ socket 路径应指向实际使用的已有服务；使用另一个新服务不�
 ### 修改会话名称
 
 发送 `/sessions` → 选择已绑定会话 →“修改名称”，回复名称输入提示，再点击“确认改名”。在已绑定话题输入 `/rename` 或 `/rename 新名称`，名称输入、确认和结果会显示在原话题。从 All 使用 `/rename` 时先选择目标，整个流程在 All 完成。只有回复指定名称提示的文字进入改名流程，回复 `/cancel` 或点击“取消”可退出。
+
+确认卡显示目标 Bot。对于从 All 新建的会话，确认卡还显示首条任务的简短摘录。同一 Codex 会话重建话题后也可核对这段摘录。附件仅显示通用提示。
 
 确认后依次更新原 Codex 会话名、同一个 Telegram 话题名和本机绑定记录。会话 ID、话题 ID、历史、正在执行的任务、模型和权限保持原值；既有显式别名和 target key 继续可用。改名只使用元数据接口，不调用模型生成。名称须为非空单行，最多 90 个 UTF-16 单元（部分表情占两个），不能与本机其他已绑定会话重名。
 

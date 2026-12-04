@@ -2,6 +2,7 @@
 import asyncio
 import inspect
 import json
+import re
 import secrets
 import time
 import unicodedata
@@ -14,6 +15,9 @@ from session_picker import BindingError, clean_name, topic_missing_error
 
 PROMPT_TITLE = '会话改名 · 输入新名称'
 PENDING = ('native_pending', 'topic_pending', 'config_pending')
+TASK_EXCERPT_LIMIT = 140
+TASK_LINK = re.compile(r'(?:[a-z][a-z0-9+.-]*://|(?:mailto|data):|www\.)[^\s<>]+', re.I)
+TASK_CREDENTIAL = re.compile(r'\b(?:access_token|refresh_token|api_key|token|password)\s*[:=]\s*[^\s,;]+', re.I)
 
 
 class SessionRenamer:
@@ -105,7 +109,7 @@ class SessionRenamer:
         origin = update.get('callback_query', {}).get('message') or update['message']
         return origin.get('message_thread_id') or None
 
-    async def _panel(self, update, text, rows, draft=None):
+    async def _panel(self, update, text, rows, draft=None, *, disable_link_preview=False):
         if draft:
             self._target(draft)
         if utf16_size(text) > 3800:
@@ -117,7 +121,8 @@ class SessionRenamer:
             update = {'callback_query': {'message': {'message_id': draft['panel_id'],
                                                     'chat': {'id': int(draft['chat_id'])},
                                                     'message_thread_id': topic_id}}}
-        result = await self.picker.panel(update, text, rows, topic_id=topic_id)
+        result = await self.picker.panel(update, text, rows, topic_id=topic_id,
+                                         disable_link_preview=disable_link_preview)
         if draft:
             self._save(draft['id'], panel_id=result['message_id'])
         return result
@@ -235,16 +240,73 @@ class SessionRenamer:
         self._save(draft['id'], stage='review', new_name=name, expires_at=self.clock() + self.TTL)
         return await self.review(update, self._draft(draft['id']))
 
-    async def review(self, update, draft):
+    def _all_task_excerpt(self, draft, binding):
+        """Read the original private input that created this exact native session."""
+        if draft['chat_id'] != str(self.router.owner) or self.router.bot_id is None:
+            return ''
+        matches = self.db.execute('SELECT a.guard_id,a.binding_json,g.selection_json FROM ui_new_all a '
+                                  'JOIN ui_new_drafts d ON d.id=a.creator_id '
+                                  'JOIN main_guard_drafts g ON g.id=a.guard_id AND g.chat_id=d.chat_id '
+                                  "WHERE d.thread_id=? AND d.chat_id=? AND a.bot_id=? AND d.state='done' "
+                                  "AND g.state='queued' AND g.revision=a.revision AND g.selected_revision=a.revision LIMIT 2",
+                                  (binding['thread_id'], draft['chat_id'], self.router.bot_id)).fetchall()
+        if len(matches) != 1:
+            return ''
+        creation = matches[0]
+        try:
+            original = json.loads(creation['binding_json'])
+            if (not isinstance(original, dict) or original != json.loads(creation['selection_json'])
+                    or original['thread_id'] != binding['thread_id'] or original['key'] != binding['key']
+                    or type(original['message_thread_id']) is not int or original['message_thread_id'] <= 0):
+                return ''
+        except (KeyError, TypeError, ValueError):
+            return ''
+        # A repaired topic may have a new Telegram ID. The durable creation
+        # record still belongs to the same native session and local target key.
+        has_attachment = False
+        access = self.router.access()
+        for row in self.db.execute('SELECT payload FROM main_guard_messages WHERE draft_id=? '
+                                   'ORDER BY update_id LIMIT 10', (creation['guard_id'],)):
+            try:
+                message = json.loads(row['payload'])['message']
+                if message.get('message_thread_id') or not permitted(message, access, draft['chat_id']):
+                    continue
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+            body = message.get('text') or message.get('caption')
+            if isinstance(body, str) and body.strip():
+                from control_center import clean
+                text = ''.join(' ' if unicodedata.category(c) == 'Cc' else c
+                               for c in body if unicodedata.category(c) != 'Cf')
+                text = clean(TASK_CREDENTIAL.sub('[凭据已隐藏]', TASK_LINK.sub('[链接]', text)), TASK_EXCERPT_LIMIT + 1)
+                if utf16_size(text) > TASK_EXCERPT_LIMIT:
+                    return next(plain_chunks(text, TASK_EXCERPT_LIMIT - 1)) + '…'
+                if text:
+                    return text
+            has_attachment = has_attachment or any(value for key, value in payload_from(message).items()
+                                                   if key not in ('caption', 'media_group_id'))
+        return '（来自 All 的附件）' if has_attachment else ''
+
+    def _context(self, draft):
         binding = json.loads(draft['binding_json'])
-        text = (f"确认改名？\n\n原名称：{draft['old_name']}\n新名称：{draft['new_name']}\n"
-                f"主机：{self.router.config.get('host_id', '本机')}\n会话：{binding['thread_id']}\n话题：{binding['message_thread_id']}\n\n"
+        username = self.router.username or self.router.config.get('expected_bot_username', '')
+        lines = [f"主机：{self.router.config.get('host_id', '本机')}"]
+        if username:
+            lines.append(f"Bot：@{username.lstrip('@')}")
+        excerpt = self._all_task_excerpt(draft, binding)
+        if excerpt:
+            lines.append('首条任务：' + excerpt)
+        lines.extend((f"会话：{binding['thread_id']}", f"话题：{binding['message_thread_id']}"))
+        return '\n'.join(lines)
+
+    async def review(self, update, draft):
+        text = (f"确认改名？\n\n原名称：{draft['old_name']}\n新名称：{draft['new_name']}\n{self._context(draft)}\n\n"
                 '确认后同时修改 Codex 会话名和 Telegram 话题名。')
         if draft['native_old_name'] != draft['old_name']:
             text += '\n当前 Codex 名称：' + clean_name(draft['native_old_name'] or '未命名', 220)
         return await self._panel(update, text,
                                  [[('确认改名', 'rename:confirm', {'id': draft['id']})],
-                                  [('取消', 'rename:cancel', {'id': draft['id']})]], draft)
+                                  [('取消', 'rename:cancel', {'id': draft['id']})]], draft, disable_link_preview=True)
 
     async def cancel(self, update, draft):
         if draft['stage'] in PENDING or draft['confirmed_at'] is not None:
@@ -257,10 +319,10 @@ class SessionRenamer:
         phase = {'native_pending': 'Codex 名称仍待核对。', 'topic_pending': 'Codex 名称已更新，Telegram 话题仍待同步。',
                  'config_pending': '两个名称已更新，本机记录仍待同步。'}
         text = '名称同步尚未完成\n' + phase.get(draft['stage'], '请核对当前名称。')
-        text += '\n目标名称：' + str(draft['new_name'] or '') + '\n点击继续时只会同步这个原会话和原话题。'
+        text += f"\n目标名称：{draft['new_name'] or ''}\n{self._context(draft)}\n点击继续时只会同步这个原会话和原话题。"
         return await self._panel(update, text,
                                  [[('继续同步名称', 'rename:resume', {'id': draft['id']})],
-                                  [('返回会话管理', 'home', {})]], draft)
+                                  [('返回会话管理', 'home', {})]], draft, disable_link_preview=True)
 
     async def _native(self, draft):
         self._target(draft)

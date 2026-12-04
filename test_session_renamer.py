@@ -5,6 +5,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from bridge import TelegramError
+from message_format import utf16_size
+import test_main_guard_new as new_fixtures
 import test_session_picker as fixtures
 from topics_bridge import TopicRouter
 
@@ -502,6 +504,99 @@ class RenamerTests(unittest.IsolatedAsyncioTestCase):
         await self.answer(prompt, '重复提交不可覆盖')
         self.assertEqual(self.writes, [])
         self.assertIn('有效新名', self.panel()['text'])
+
+
+class AllCreatedRenamerTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = new_fixtures.MainGuardNewSessionTests.asyncSetUp
+    asyncTearDown = new_fixtures.MainGuardNewSessionTests.asyncTearDown
+    message = new_fixtures.MainGuardNewSessionTests.message
+    send = new_fixtures.MainGuardNewSessionTests.send
+    pump = new_fixtures.MainGuardNewSessionTests.pump
+    callback = new_fixtures.MainGuardNewSessionTests.callback
+    click = new_fixtures.MainGuardNewSessionTests.click
+
+    async def create(self, text='', **extra):
+        existing = set(self.created_threads)
+        _, chooser = await self.send(text, **extra)
+        await self.click(chooser, '新建对话')
+        new_id, = self.created_threads.keys() - existing
+        return next(target for target in self.router.targets.values() if target['thread_id'] == new_id)
+
+    async def topic_review(self, target):
+        _, review = await self.send('/rename Humanizer', topic=target['message_thread_id'])
+        return review
+
+    def task_excerpt(self, review):
+        lines = [line.removeprefix('首条任务：') for line in review['text'].splitlines()
+                 if line.startswith('首条任务：')]
+        self.assertEqual(len(lines), 1, review['text'])
+        return lines[0]
+
+    async def test_rename_from_either_route_identifies_bot_and_original_task(self):
+        self.router.username = 'Test_Bot'
+        target = await self.create('润色宣武医院研究提纲')
+        other = await self.create('处理另一项银行对账单任务')
+        self.assertNotEqual(target['thread_id'], other['thread_id'])
+        expected_names = sum(method == 'thread/name/set' for method, _ in self.native_calls)
+
+        topic = await self.topic_review(target)
+        _, chooser = await self.send('/rename Humanizer')
+        all_review = await self.click(chooser, target['name'])
+
+        self.assertEqual(topic.get('message_thread_id'), target['message_thread_id'])
+        self.assertIsNone(all_review.get('message_thread_id'))
+        for review in (topic, all_review):
+            self.assertIn('Bot：@Test_Bot', review['text'])
+            self.assertEqual(self.task_excerpt(review), '润色宣武医院研究提纲')
+            self.assertNotIn('银行对账单', review['text'])
+            self.assertIn('确认改名', str(review['reply_markup']))
+        self.assertEqual(sum(method == 'thread/name/set' for method, _ in self.native_calls), expected_names)
+
+    async def test_recreated_topic_still_shows_task_for_same_native_session(self):
+        original = await self.create('核对对账单并生成摘要')
+        current = await self.router.picker.repair(original['thread_id'], original['message_thread_id'])
+        review = await self.topic_review(current)
+        self.assertNotEqual(current['message_thread_id'], original['message_thread_id'])
+        self.assertEqual(review.get('message_thread_id'), current['message_thread_id'])
+        self.assertIn('首条任务：核对对账单并生成摘要', review['text'])
+
+    async def test_attachment_only_summary_omits_original_filename_and_file_id(self):
+        target = await self.create(document={'file_id': 'private-file-id', 'file_name': 'private-report.pdf'})
+        review = await self.topic_review(target)
+        excerpt = self.task_excerpt(review)
+        self.assertIn('附件', excerpt)
+        self.assertNotIn('private-file-id', review['text'])
+        self.assertNotIn('private-report.pdf', review['text'])
+
+    async def test_original_task_preview_is_bounded_and_redacts_credentials_and_urls(self):
+        target = await self.create('请查看 https://private.example/tasks?token=private-link-value\n'
+                                   '并使用 api_key=private-fixture-key 核对🧪' + '🔍' * 150)
+        review = await self.topic_review(target)
+        excerpt = self.task_excerpt(review)
+        self.assertIn('请查看 [链接]', excerpt)
+        self.assertIn('[凭据已隐藏]', excerpt)
+        self.assertIn('核对🧪', excerpt)
+        self.assertLessEqual(utf16_size(excerpt), 140)
+        self.assertTrue(excerpt.endswith('…'))
+        self.assertNotIn('private-link-value', review['text'])
+        self.assertNotIn('private-fixture-key', review['text'])
+        self.assertNotIn('parse_mode', review)
+        self.assertEqual(review.get('link_preview_options'), {'is_disabled': True})
+
+    async def test_invalid_creation_context_cannot_reveal_historical_input(self):
+        target = await self.create('这个指令只能从同一 Bot 的有效创建记录显示')
+        db = self.router.store.db
+        original = db.execute('SELECT bot_id,binding_json FROM ui_new_all').fetchone()
+        for bot_id, binding_json in ((555, original['binding_json']),
+                                     (444, '{malformed'),
+                                     (444, json.dumps({**json.loads(original['binding_json']), 'thread_id': 'other'}))):
+            with self.subTest(bot_id=bot_id, binding_json=binding_json):
+                with db:
+                    db.execute('UPDATE ui_new_all SET bot_id=?,binding_json=?', (bot_id, binding_json))
+                review = await self.topic_review(target)
+                self.assertIn('确认改名', str(review['reply_markup']))
+                self.assertIn('@test_bot', review['text'])
+                self.assertNotIn('这个指令只能从同一 Bot', review['text'])
 
 
 if __name__ == '__main__':
