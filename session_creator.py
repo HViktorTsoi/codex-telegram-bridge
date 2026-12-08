@@ -26,8 +26,10 @@ class SessionCreator:
                 kind TEXT,state TEXT,expires_at REAL,PRIMARY KEY(chat_id,message_id));
             CREATE TABLE IF NOT EXISTS ui_new_all(
                 guard_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,bot_id INTEGER NOT NULL,
-                creator_id TEXT NOT NULL UNIQUE,binding_json TEXT);
+                creator_id TEXT NOT NULL UNIQUE,binding_json TEXT,settings_json TEXT);
         ''')
+        if 'settings_json' not in {row[1] for row in self.db.execute('PRAGMA table_info(ui_new_all)')}:
+            self.db.execute('ALTER TABLE ui_new_all ADD COLUMN settings_json TEXT')
 
     def is_reply(self, update):
         message = update.get('message', {})
@@ -225,7 +227,41 @@ class SessionCreator:
                 or (bot_id is not None and self.router.bot_id != bot_id)):
             raise BindingError('会话创建的机器人或访问权限已变化，请恢复原设置后重试。')
 
-    async def _name_new_thread(self, draft, bot_id=None):
+    @staticmethod
+    def _all_new_settings(settings):
+        if settings is None:
+            return None
+        if not isinstance(settings, dict) or any(
+                not isinstance(settings.get(key), str) or not settings[key].strip() for key in ('model', 'effort')):
+            raise BindingError('All 新建对话的模型或强度配置无效。原消息已保留在待发送。')
+        return {key: settings[key].strip() for key in ('model', 'effort')}
+
+    @staticmethod
+    def _settings_match(result, settings):
+        return (isinstance(result, dict) and result.get('model') == settings['model']
+                and result.get('reasoningEffort') == settings['effort'])
+
+    async def _persist_new_settings(self, draft, bot_id, settings):
+        tid = draft['thread_id']
+        params = {'threadId': tid, 'excludeTurns': True}
+
+        async def read_settings():
+            result = await self.router.catalog_call('thread/resume', params)
+            thread = result.get('thread') if isinstance(result, dict) else None
+            if not isinstance(thread, dict) or thread.get('id') != tid:
+                raise BindingError('新会话 ID 无法核对。原消息已保留在待发送。')
+            return result
+
+        # An empty but named thread must be loaded again after a daemon restart.
+        await read_settings()
+        self._check_access(draft, bot_id)
+        await self.router.catalog_call('thread/settings/update', {'threadId': tid, **settings})
+        confirmed = await read_settings()
+        self._check_access(draft, bot_id)
+        if not self._settings_match(confirmed, settings):
+            raise BindingError('Codex 未确认已保存的模型和强度。原消息已保留在待发送。')
+
+    async def _name_new_thread(self, draft, bot_id=None, *, settings=None):
         self._check_access(draft, bot_id)
         if not draft['thread_id']:
             if draft['state'] != 'review':
@@ -236,10 +272,13 @@ class SessionCreator:
             self.picker.check_topic_creation_available()
             if not self.router.bridges[self.router.root_target['key']].ready.is_set():
                 raise BindingError('本机 Codex 正在连接，请稍后重试新建会话。')
+            params = {'cwd': cwd}
+            if settings is not None:
+                params.update(model=settings['model'], config={'model_reasoning_effort': settings['effort']})
             # Commit intent before the non-idempotent RPC. A lost response must never create twice.
             self.save(draft['id'], state='creating')
             try:
-                result = await self.router.catalog_call('thread/start', {'cwd': cwd})
+                result = await self.router.catalog_call('thread/start', params)
             except (RpcError, OSError, asyncio.TimeoutError, SessionScopeError):
                 self.save(draft['id'], state='uncertain')
                 raise BindingError('新建会话的返回结果未确认。请检查已有会话列表；不会自动重复创建。') from None
@@ -257,6 +296,9 @@ class SessionCreator:
             if not valid:
                 self.save(draft['id'], thread_id=tid, state='blocked')
                 raise BindingError('新建会话信息与预期不符，已停止绑定；请检查已有会话列表。')
+            if settings is not None and not self._settings_match(result, settings):
+                self.save(draft['id'], thread_id=tid, state='blocked')
+                raise BindingError('Codex 未确认新会话的指定模型和强度。原消息已保留在待发送。')
             # Keep the verified native ID before claiming the Bot scope. If the
             # process stops here, a later attempt can finish claiming this ID.
             self.save(draft['id'], thread_id=tid, state='received')
@@ -287,6 +329,9 @@ class SessionCreator:
                 raise BindingError('新会话信息无法核对，已停止命名和绑定，请检查已有会话列表。')
             self._check_access(draft, bot_id)
             await self.router.catalog_call('thread/name/set', {'threadId': tid, 'name': draft['name']})
+            if settings is not None:
+                self._check_access(draft, bot_id)
+                await self._persist_new_settings(draft, bot_id, settings)
             self.save(draft['id'], state='named')
             draft = self.draft(draft['id'], draft['chat_id'])
         self._check_access(draft, bot_id)
@@ -393,7 +438,18 @@ class SessionCreator:
         if binding is None:
             if draft['state'] == 'done' or any(t['thread_id'] == draft['thread_id'] for t in self.router.targets.values()):
                 raise BindingError('新会话的话题绑定已变化，原消息保留在待发送。')
-            draft = await self._name_new_thread(draft, bot_id)
+            if not draft['thread_id']:
+                settings = self._all_new_settings(self.router.config.get('all_new_session'))
+                with self.db:
+                    self.db.execute('UPDATE ui_new_all SET settings_json=? WHERE guard_id=?',
+                                    (json.dumps(settings) if settings else None, draft_id))
+            else:
+                try:
+                    frozen_settings = json.loads(request['settings_json'] or 'null')
+                except (TypeError, ValueError):
+                    raise BindingError('无法核对新会话已选的模型和强度。原消息已保留在待发送。') from None
+                settings = self._all_new_settings(frozen_settings)
+            draft = await self._name_new_thread(draft, bot_id, settings=settings)
             try:
                 target = await self.picker.bind(draft['thread_id'])
             except TopicCreationUnavailable as error:
