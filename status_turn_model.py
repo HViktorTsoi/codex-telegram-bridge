@@ -3,10 +3,12 @@ import asyncio
 from collections import OrderedDict
 import json
 from pathlib import Path
+import re
 import stat
 import time
 
 from legacy_questions import _rollout_roots
+from message_format import plain_chunks
 
 
 MAX_HEADER_BYTES = 256 * 1024
@@ -14,6 +16,13 @@ MAX_TAIL_BYTES = 4 * 1024 * 1024
 MAX_BATCH_TURNS = 8
 MAX_CACHED_TURNS = 32
 RETRY_SECONDS = 15
+
+
+def status_model_label(settings):
+    model, effort = settings
+    match = re.fullmatch(r'gpt-(\d+(?:\.\d+)*)(?:-([a-z]+))?(?:-\d{4}-\d{2}-\d{2})?', model)
+    short = (match[2] or 'gpt') + match[1] if match else model
+    return next(plain_chunks(f"{short} {effort or '默认'}", 50))
 
 
 def _settings(model, effort):

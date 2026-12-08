@@ -84,7 +84,7 @@ Zbox 若在开机等待窗口内无法连接代理，先确认宿主代理监听
 
 显式选择的 `notification_mode: "all"`、`preview_style: "plain"`、`"block"`、`"status-card"` 或 `"status-draft"` 继续受支持，代码升级不会强行覆盖。显式旧配置不会因切换源码而删除，升级前已准备或尝试发送的旧计划也会保留固定内容，所以仅更新 Git 代码或只改示例文件不等于统一迁移所有目标。统一启用应明确写入三项并重启本次实例，随后核对健康状态。
 
-中途正文默认 `preview_body_style: "normal"`。小号淡色段落另设 `"footer"`，引用样式另设 `"quote"`；这些是可选外观，不是累计预览和按钮状态栏生效的前提。普通私聊的单会话配置见 [config.single.example.json](config.single.example.json)。`single_chat_menus: true` 启用按钮设置和额度卡。累计预览和状态栏使用话题模式，按 [TOPICS.md](TOPICS.md) 配置绑定。
+中途正文默认 `preview_body_style: "normal"`。小号淡色段落另设 `"footer"`，引用样式另设 `"quote"`；这些是可选外观，不是累计预览和按钮状态栏生效的前提。普通私聊的单会话配置见 [config.single.example.json](config.single.example.json)。`single_chat_menus: true` 启用按钮设置、额度卡和静音任务状态卡。话题的累计预览和按钮状态栏按 [TOPICS.md](TOPICS.md) 配置绑定。
 
 ## 更新与启动
 
