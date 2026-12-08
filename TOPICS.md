@@ -431,8 +431,9 @@ depends on Telegram and the network.
 `status-bar` quietly creates one ordinary receipt message per task, then edits
 that same message with cumulative public text and two inline status rows about
 every 15 seconds. When the body is unchanged it edits only the keyboard; no
-separate status bubble is sent. Status labels are disabled buttons. A verified
-active native turn also gets an exact-turn **⏹ 停止当前任务** button; pending and
+separate status bubble is sent. The left labels show the state with compact
+elapsed time and the current turn’s model abbreviation with reasoning effort.
+Status labels are disabled buttons. A verified active native turn also gets an exact-turn **⏹ 停止当前任务** button; pending and
 terminal displays do not. Controls validate owner, Bot, message, topic, binding
 and turn before interrupting. Old buttons cannot stop a newer task, uncertain
 interrupt requests are not repeated, and confirmations remain in the original

@@ -535,10 +535,17 @@ class CompletionDelivery:
                             "AND stage IN ('active','closing')", self.route())
 
     def _preview_text(self, heading, started_at, body):
-        elapsed = max(0, int(self.clock() - started_at))
+        now = self.clock()
+        elapsed = max(0, int(now - started_at))
         minutes, seconds = divmod(elapsed, 60)
-        duration = f'{minutes}分{seconds}秒' if minutes else f'{seconds}秒'
-        header = '━━━━ ' + heading + ' ━━━━\n' + duration + ' · 更新 ' + time.strftime('%H:%M:%S', time.localtime(self.clock()))
+        if self.preview_style == 'status-bar':
+            hours, minutes = divmod(minutes, 60)
+            duration = (f'{hours}h' if hours else '') + (f'{minutes}m' if hours or minutes else '') + f'{seconds}s'
+            label = '正在工作' if heading == '⏳ 正在工作' else heading
+            header = f'{label} {duration}'
+        else:
+            duration = f'{minutes}分{seconds}秒' if minutes else f'{seconds}秒'
+            header = '━━━━ ' + heading + ' ━━━━\n' + duration + ' · 更新 ' + time.strftime('%H:%M:%S', time.localtime(now))
         text = header + ('\n\n' + body if body else '')
         if utf16_size(text) > self.LIMIT:
             note = '\n\n（过程较长，预览仅显示最近部分；完整过程将在完成后发送。）\n\n'
@@ -862,5 +869,6 @@ class CompletionDelivery:
             return None
         heading = {'completed': '✅ 已完成', 'failed': '❌ 执行失败', 'interrupted': '⏹ 已停止'}.get(group['status'])
         return (self.body_preview.status_markup(self._preview_text(heading, group['started_at'], ''),
-                                               files_callback=self.body_preview.files_callback(group))
+                                               files_callback=self.body_preview.files_callback(group),
+                                               model_settings=self.body_preview.model_settings(group['turn_id']))
                 if heading else None)

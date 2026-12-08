@@ -28,6 +28,7 @@ from activity_indicator import TopicActivity
 from native_mirror import NativeMirror
 from native_questions import NativeQuestions
 from reply_context import serialized as reply_serialized
+from status_turn_model import StatusTurnModels
 
 LOG = logging.getLogger("codex_telegram_topics")
 DEFAULT_STATE = Path.home() / ".local/state/codex-telegram"
@@ -47,10 +48,20 @@ def topic_of(message):
 
 
 class ExactCodex(Codex):
+    def __init__(self, socket_path, thread_id, *, status_models=None):
+        super().__init__(socket_path, thread_id)
+        self.status_models = status_models
+
     async def connect(self):
         result = await super().connect()
         if result.get("thread", {}).get("id") != self.thread_id:
             raise RpcError("Resumed thread does not match configured target")
+        return result
+
+    async def call(self, method, params):
+        result = await super().call(method, params)
+        if self.status_models is not None and method in ('thread/read', 'thread/resume'):
+            self.status_models.observe(result)
         return result
 
     async def items(self, turn_id):
@@ -178,7 +189,8 @@ class TargetBridge(NativeQuestions, Bridge):
         super().__init__({**config, "thread_id": target["thread_id"]}, state_dir)
         self.store.db.close()
         self.store = RoutedStore(Path(state_dir) / "bridge.sqlite", self.thread_id)
-        self.codex = ExactCodex(config["socket_path"], self.thread_id)
+        self.status_models = StatusTurnModels(self.thread_id)
+        self.codex = ExactCodex(config["socket_path"], self.thread_id, status_models=self.status_models)
         self.target, self.sessions_text = target, sessions_text
         self.on_missing_topic = None
         self.activity = TopicActivity(self.store, position=target.get('activity_position', config.get('activity_position', 'bottom')))
@@ -350,10 +362,12 @@ class TargetBridge(NativeQuestions, Bridge):
             self.delivery.watch(turn)
         # Desktop items must be durably copied before their turn is released.
         await self.update_native_mirror(turns)
-        for turn in turns:
+        delivery_turns = [turn for turn in turns if (turn.get('status') not in ('completed', 'failed', 'interrupted')
+                                                    or self.delivery.needs_scan(turn['id']))]
+        if self.delivery.preview_style == 'status-bar':
+            await self.status_models.refresh(delivery_turns)
+        for turn in delivery_turns:
             terminal = turn.get('status') in ('completed', 'failed', 'interrupted')
-            if terminal and not self.delivery.needs_scan(turn['id']):
-                continue
             routes = self.store.turn_routes(turn['id'])
             ready_rows = self.store.db.execute(
                 'SELECT fingerprint,pending FROM completion_ready_items WHERE turn_id=?', (turn['id'],)).fetchall()
@@ -586,12 +600,15 @@ class TargetBridge(NativeQuestions, Bridge):
                 self.activity.save(previous)
             connected = self.ready.is_set() and turns is not None
             status = None
-            if connected and any(t.get('status') == 'inProgress' for t in turns):
+            active_turns = [turn for turn in turns or () if turn.get('status') == 'inProgress']
+            if connected and active_turns:
                 try:
                     thread = (await self.codex.call('thread/read', {'threadId': self.thread_id}))['thread']
                     if thread['id'] != self.thread_id:
                         raise RpcError('Draft snapshot thread identity mismatch')
                     status = thread.get('status')
+                    if self.delivery.preview_style == 'status-bar':
+                        await self.status_models.refresh(active_turns)
                 except (ConnectionError, RpcError, asyncio.TimeoutError):
                     connected = False
             await self.delivery.update(self.telegram, turns=turns, status=status, connected=connected)
