@@ -514,10 +514,11 @@ class TargetBridge(NativeQuestions, Bridge):
             return
         self.delivery.begin(row)
         self.store.images.begin(row)
+        dim_paragraphs = row['rich_text'] is not None and self.delivery.batches.is_process_history(row)
         sent = await send_output(self.telegram, chat_id=row['chat_id'], text=row['text'],
                                  rich_text=row['rich_text'], topic_id=row['message_thread_id'], media_json=row['media_json'],
                                  disable_notification=self.delivery.silent(row) if self.delivery.enabled else None,
-                                 reply_markup=self.delivery.final_markup(row))
+                                 reply_markup=self.delivery.final_markup(row), dim_paragraphs=dim_paragraphs)
         self.store.images.sent(row, sent['message_id'])
         self.delivery.sent(row, sent['message_id'])
         from input_echo import is_input_echo

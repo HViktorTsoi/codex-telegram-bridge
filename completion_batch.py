@@ -26,7 +26,8 @@ class CompletionBatches:
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS completion_packets(
                 key TEXT PRIMARY KEY,turn_id TEXT,chat_id TEXT,topic_id INTEGER,
-                generation INTEGER,state TEXT DEFAULT 'queued',begun INTEGER DEFAULT 0);
+                generation INTEGER,state TEXT DEFAULT 'queued',begun INTEGER DEFAULT 0,
+                process_history INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS completion_packet_sources(
                 source_key TEXT PRIMARY KEY,turn_id TEXT,chat_id TEXT,topic_id INTEGER,
                 generation INTEGER);
@@ -40,6 +41,8 @@ class CompletionBatches:
             CREATE INDEX IF NOT EXISTS completion_rows_route
                 ON completion_rows(turn_id,chat_id,topic_id);
         ''')
+        if 'process_history' not in {row[1] for row in self.db.execute('PRAGMA table_info(completion_packets)')}:
+            self.db.execute('ALTER TABLE completion_packets ADD COLUMN process_history INTEGER NOT NULL DEFAULT 0')
 
     @staticmethod
     def identity(group):
@@ -127,13 +130,17 @@ class CompletionBatches:
                             (*self.identity(group), chosen))
         return chosen
 
-    def _insert_packet(self, group, generation, index, text, rich_text, retry_at):
+    def is_process_history(self, row):
+        return bool(self.db.execute('SELECT 1 FROM completion_packets WHERE key=? AND process_history=1',
+                                    (row['key'],)).fetchone())
+
+    def _insert_packet(self, group, generation, index, text, rich_text, retry_at, *, process_history=False):
         key = f"completion-part:{self.digest(group)}:{generation}:{index}:topic:{group['topic_id']}:0"
         self.db.execute('INSERT INTO outbox(key,chat_id,text,rich_text,message_thread_id,retry_at) '
                         'VALUES(?,?,?,?,?,?)',
                         (key, group['chat_id'], text, rich_text, group['topic_id'], retry_at))
-        self.db.execute('INSERT INTO completion_packets(key,turn_id,chat_id,topic_id,generation) VALUES(?,?,?,?,?)',
-                        (key, *self.identity(group), generation))
+        self.db.execute('INSERT INTO completion_packets(key,turn_id,chat_id,topic_id,generation,process_history) '
+                        'VALUES(?,?,?,?,?,?)', (key, *self.identity(group), generation, process_history))
 
     def _generation(self, group):
         return 1 + self.db.execute('SELECT COALESCE(MAX(generation),0) FROM ('
@@ -249,7 +256,7 @@ class CompletionBatches:
             history_parts = list(aggregate_parts(history, rich=rich, limit=self.delivery.LIMIT))
             index = 0
             for raw, formatted in history_parts:
-                self._insert_packet(group, generation, index, raw, formatted, retry_at)
+                self._insert_packet(group, generation, index, raw, formatted, retry_at, process_history=True)
                 index += 1
             if rebuild or (final_mutable and final is None):
                 final_body = self.body(final_sources) or '本轮没有文本回复。'
