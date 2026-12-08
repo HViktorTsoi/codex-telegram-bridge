@@ -1,4 +1,4 @@
-"""Topic-local Codex output files and deliberate resends, without model calls."""
+"""Session-local Codex output files and deliberate resends, without model calls."""
 import asyncio
 import hashlib
 import json
@@ -65,6 +65,8 @@ class FilesMenu:
 
     def __init__(self, router, clock=time.time):
         self.router, self.db, self.clock = router, router.store.db, clock
+        config = router.config
+        self.single_chat = config.get('mode') == 'single' and config.get('single_chat_menus') is True
         self.job_locks, self.send_locks = {}, {}
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS fl_entries(
@@ -83,6 +85,20 @@ class FilesMenu:
                 chat_id TEXT,topic_id INTEGER,file_json TEXT,state TEXT DEFAULT 'pending',
                 retry_at REAL DEFAULT 0,message_id INTEGER,error TEXT,notified INTEGER DEFAULT 0);
         ''')
+        if self.single_chat:
+            self.db.executescript('''
+                CREATE TABLE IF NOT EXISTS fl_single_turns(
+                    thread_id TEXT NOT NULL, chat_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                    PRIMARY KEY(thread_id,chat_id,turn_id));
+                CREATE INDEX IF NOT EXISTS fl_single_inbox_turn ON inbox(turn_id,chat_id);
+            ''')
+
+    def observe_turn(self, turn_id):
+        """Remember turns reported by the bound native session for legacy output lookup."""
+        if self.single_chat and isinstance(turn_id, str) and turn_id and ':' not in turn_id:
+            with self.db:
+                self.db.execute('INSERT OR IGNORE INTO fl_single_turns VALUES(?,?,?)',
+                                (self.router.thread_id, str(self.router.owner), turn_id))
 
     @staticmethod
     def binding(target):
@@ -92,6 +108,19 @@ class FilesMenu:
     @staticmethod
     def _origin(update):
         return update.get('callback_query', {}).get('message') or update.get('message', {})
+
+    def _target(self, message):
+        topic_id = message.get('message_thread_id')
+        if self.single_chat and topic_id is None and not message.get('is_topic_message'):
+            return self.router.root_target
+        return self.router.by_topic.get(topic_id)
+
+    @staticmethod
+    def _route(chat_id, topic_id):
+        route = {'chat_id': chat_id}
+        if topic_id is not None:
+            route['message_thread_id'] = topic_id
+        return route
 
     def _identity(self):
         bot = getattr(self.router, 'bot_id', None)
@@ -108,6 +137,8 @@ class FilesMenu:
         except FilesError:
             return False
         origin, callback = self._origin(update), update.get('callback_query')
+        if self.single_chat and (origin.get('message_thread_id') is not None or origin.get('is_topic_message')):
+            return False
         actor = callback.get('from', {}) if callback else origin.get('from', {})
         if not permitted({'from': actor, 'chat': origin.get('chat', {})},
                          self.router.access(), owner):
@@ -123,8 +154,12 @@ class FilesMenu:
         if (not target or not bridge or not bridge.owner_allowed()
                 or target.get('topic_missing') or bridge.target.get('topic_missing')
                 or self.binding(target) != binding or self.binding(bridge.target) != binding
-                or bridge.thread_id != binding.get('thread_id')
-                or bridge.store.get('bound_thread_id') != bridge.thread_id):
+                or bridge.thread_id != binding.get('thread_id')):
+            raise FilesError('会话绑定已变化，请重新打开文件列表。')
+        if self.single_chat:
+            if bridge is not self.router or target is not self.router.root_target or binding['topic_id'] is not None:
+                raise FilesError('会话绑定已变化，请重新打开文件列表。')
+        elif bridge.store.get('bound_thread_id') != bridge.thread_id:
             raise FilesError('会话绑定已变化，请在当前话题重新打开文件列表。')
         return bridge
 
@@ -170,7 +205,7 @@ class FilesMenu:
             if command.casefold() != '/files' or (username and username.casefold() !=
                     str(getattr(self.router, 'username', '') or '').lstrip('@').casefold()):
                 return False
-            target = self.router.by_topic.get(message.get('message_thread_id'))
+            target = self._target(message)
             target_key = target['key'] if target else '__unbound__'
             frozen = self.binding(target) if target else None
         with self.db:
@@ -200,16 +235,36 @@ class FilesMenu:
         except (OSError, KeyError, TypeError, ValueError):
             raise FilesError('文件快照不可用，请重新生成或发送原文件。') from None
 
-    def inventory(self, bridge):
-        """Read delivered Codex output snapshots, never user inputs or projects."""
-        self._bridge(self.binding(bridge.target))
-        owner, records = str(self.router.owner), []
-        for row in bridge.store.db.execute('SELECT o.rowid AS ordering,o.key,o.media_json,t.started_at '
+    def _single_rows(self, bridge, key=None):
+        # Single-session output keys are turn:<native turn id>:<item id>:media:<index>.
+        # The inbox identifies the original recipient. The native ledger identifies the
+        # session, which the legacy inbox and outbox schemas did not record.
+        query = '''SELECT o.key,o.media_json,o.message_id,NULL AS started_at FROM outbox o
+                   JOIN fl_single_turns t ON t.turn_id=substr(o.key,6,instr(substr(o.key,6),':')-1)
+                       AND t.chat_id=o.chat_id AND t.thread_id=?
+                   WHERE o.chat_id=? AND o.message_thread_id IS NULL AND o.key GLOB 'turn:*:media:*'
+                       AND o.media_json IS NOT NULL AND o.message_id>0
+                       AND EXISTS (SELECT 1 FROM inbox i WHERE i.turn_id=t.turn_id AND i.chat_id=o.chat_id)'''
+        args = (bridge.thread_id, str(self.router.owner))
+        if key is not None:
+            query += ' AND o.key=?'
+            args += (key,)
+        return bridge.store.db.execute(query, args)
+
+    def _topic_rows(self, bridge):
+        return bridge.store.db.execute('SELECT o.rowid AS ordering,o.key,o.media_json,t.started_at '
                 'FROM outbox o LEFT JOIN completion_rows c ON c.key=o.key '
                 'LEFT JOIN completion_turns t ON t.turn_id=c.turn_id AND t.chat_id=c.chat_id '
                 'AND t.topic_id=c.topic_id AND t.native_id=? '
                 'WHERE o.chat_id=? AND o.media_json IS NOT NULL AND o.message_id>0 '
-                'ORDER BY o.rowid DESC', (bridge.thread_id, owner)):
+                'ORDER BY o.rowid DESC', (bridge.thread_id, str(self.router.owner)))
+
+    def inventory(self, bridge):
+        """Read delivered Codex output snapshots, never user inputs or projects."""
+        self._bridge(self.binding(bridge.target))
+        records = []
+        rows = self._single_rows(bridge) if self.single_chat else self._topic_rows(bridge)
+        for row in rows:
             media = json_value(row['media_json'], {})
             if (not media.get('sha256') or not media.get('name') or media.get('delivery') != 'sent'
                     or media.get('method') not in ('sendPhoto', 'sendDocument')):
@@ -236,10 +291,14 @@ class FilesMenu:
 
     def _record(self, bridge, record):
         """Re-read the selected immutable ledger reference before a resend."""
-        if not isinstance(record, dict) or record.get('source') != 'out':
+        if (not isinstance(record, dict) or record.get('source') != 'out'
+                or not isinstance(record.get('source_id'), str)):
             raise FilesError('文件列表仅支持 Codex 已回传的文件，请刷新列表。')
-        row = bridge.store.db.execute('SELECT media_json,message_id FROM outbox WHERE key=? AND chat_id=?',
-                (record.get('source_id'), str(self.router.owner))).fetchone()
+        if self.single_chat:
+            row = self._single_rows(bridge, record['source_id']).fetchone()
+        else:
+            row = bridge.store.db.execute('SELECT media_json,message_id FROM outbox WHERE key=? AND chat_id=?',
+                    (record['source_id'], str(self.router.owner))).fetchone()
         media = json_value(row['media_json'], {}) if row else {}
         if (not row or row['message_id'] <= 0 or encoded(media) != encoded(record.get('media'))
                 or media.get('delivery') != 'sent' or media.get('method') not in ('sendPhoto', 'sendDocument')):
@@ -251,9 +310,8 @@ class FilesMenu:
         if not self._authorized(update):
             return
         origin = self._origin(update)
-        params = {'chat_id': str(origin['chat']['id']), 'text': text, 'disable_notification': True}
-        if origin.get('message_thread_id'):
-            params['message_thread_id'] = origin['message_thread_id']
+        params = {**self._route(str(origin['chat']['id']), origin.get('message_thread_id')),
+                  'text': text, 'disable_notification': True}
         await self.router.telegram.call('sendMessage', **params)
 
     async def _answer(self, update, text=None, alert=False):
@@ -303,7 +361,8 @@ class FilesMenu:
         if navigation:
             rows.append(navigation)
         rows.append([('刷新', 'refresh', None), ('关闭', 'close', None)])
-        text += '\n\n点文件可在本话题重发。仅列出 Codex 已回传的附件。'
+        location = '当前对话' if self.single_chat else '本话题'
+        text += f'\n\n点文件可在{location}重发。仅列出 Codex 已回传的附件。'
         keyboard, tokens = [], []
         with self.db:
             for row in rows:
@@ -324,7 +383,7 @@ class FilesMenu:
         if editing:
             params.pop('disable_notification')
             params['message_id'] = panel['message_id']
-        else:
+        elif panel['topic_id'] is not None:
             params['message_thread_id'] = panel['topic_id']
         try:
             result = await self.router.telegram.call('editMessageText' if editing else 'sendMessage', **params)
@@ -431,7 +490,7 @@ class FilesMenu:
                 else:
                     message = update['message']
                     binding = json_value(row['binding'], {})
-                    target = self.router.by_topic.get(message.get('message_thread_id'))
+                    target = self._target(message)
                     if target is None and not binding:
                         await self._notice(update, '请在目标话题发送 /files，或点击话题中的 📎 文件。')
                     else:
@@ -476,7 +535,7 @@ class FilesMenu:
             if not self.db.execute('UPDATE fl_sends SET notified=1 WHERE id=? AND notified=0', (row['id'],)).rowcount:
                 return
         try:
-            await self.router.telegram.call('sendMessage', chat_id=row['chat_id'], message_thread_id=row['topic_id'],
+            await self.router.telegram.call('sendMessage', **self._route(row['chat_id'], row['topic_id']),
                                             text=text, disable_notification=True)
         except (TelegramError, ConnectionError, OSError, asyncio.TimeoutError):
             pass
@@ -495,7 +554,7 @@ class FilesMenu:
             with self.db:
                 if not self.db.execute("UPDATE fl_sends SET state='sending' WHERE id=? AND state='pending'", (row['id'],)).rowcount:
                     return
-            route = {'chat_id': row['chat_id'], 'message_thread_id': row['topic_id'], 'disable_notification': True}
+            route = {**self._route(row['chat_id'], row['topic_id']), 'disable_notification': True}
             try:
                 media = dict(record['media'])
                 media['caption'] = label(media['name'], 150)
