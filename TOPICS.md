@@ -463,9 +463,10 @@ uploads. Only the final reply's last text packet has a normal notification;
 failed/interrupted output retains its combined body and corresponding status
 explanation, with only its last packet notifying.
 
-For Rich output, ordinary paragraphs in the successful process record use
-Telegram’s theme-secondary footer text. Existing quotes, lists, code and tables
-keep their structure. Packets containing Markdown images use ordinary Markdown.
+For Rich output, ordinary paragraphs in the successful process record use the
+smallest native heading size with the theme’s primary text color. Existing quotes,
+lists, code and tables keep their structure. Packets containing Markdown images
+use ordinary Markdown.
 
 Successful text no longer appends “✅ 本轮任务已完成”. The final reply's last
 packet retains the durable terminal keyboard. After an explicit delivery ACK,

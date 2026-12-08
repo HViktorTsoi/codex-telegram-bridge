@@ -183,7 +183,7 @@ def formatting_reason(error):
 
 
 async def send_output(telegram, *, chat_id, text, rich_text=None, topic_id=None, label=None, media_json=None,
-                      disable_notification=None, reply_markup=None, dim_paragraphs=False):
+                      disable_notification=None, reply_markup=None, compact_paragraphs=False):
     """Send the body only; legacy label metadata is accepted without rendering it."""
     route = {'chat_id': chat_id}
     if disable_notification is not None:
@@ -198,14 +198,14 @@ async def send_output(telegram, *, chat_id, text, rich_text=None, topic_id=None,
     if rich_text is not None and getattr(telegram, 'rich_supported', None) is not False:
         markdown = normalize_local_links(rich_text)
         payloads = [{'markdown': markdown}]
-        if dim_paragraphs:
+        if compact_paragraphs:
             try:
-                from preview_footer import render_footer_markdown
-                html = render_footer_markdown(markdown, media_as_text=False)
-                if html and '<footer>' in html:
+                from preview_footer import render_compact_process
+                html = render_compact_process(markdown)
+                if html:
                     payloads.insert(0, {'html': html})
             except Exception:
-                LOG.warning('Muted progress rendering failed; using ordinary Markdown')
+                LOG.warning('Compact progress rendering failed; using ordinary Markdown')
         for payload in payloads:
             try:
                 result = await telegram.call('sendRichMessage', **route, rich_message=payload)
