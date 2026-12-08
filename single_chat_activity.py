@@ -2,8 +2,10 @@
 import asyncio
 import json
 import logging
+import secrets
 import time
 
+from single_chat_stop import SingleChatStop
 from status_turn_model import StatusTurnModels, status_model_label
 from turn_state import TERMINAL
 
@@ -25,6 +27,7 @@ class SingleChatActivity:
         self.key = f'single_chat_activity_v1:{bridge.owner}:{bridge.thread_id}'
         self.wake = asyncio.Event()
         self.models = StatusTurnModels(bridge.thread_id)
+        self.stop = SingleChatStop(self)
         self.turns = {}
         self.turn_epoch = None
         if self.store.get(self.key) is None:
@@ -52,6 +55,9 @@ class SingleChatActivity:
                 'SELECT * FROM inbox WHERE chat_id=? AND (received_ms,id)>(?,?) ORDER BY received_ms,id',
                 (self.bridge.owner, *state['cursor'])):
             state['cursor'] = [row['received_ms'], row['id']]
+            if (row['media_group_id'] and row['media_group_id'] == state.get('media_group_id')
+                    and row['state'] in ('cancelled', 'failed')):
+                continue
             text = row['text'].strip()
             payload = row['message_json'] not in (None, '{}')
             if (payload or (text and not text.startswith('/'))) and (
@@ -65,6 +71,16 @@ class SingleChatActivity:
         if not turn and native.epoch == self.turn_epoch:
             turn = self.turns.get(turn_id)
         return turn or {}
+
+    def markup(self, state, source=None, phase=None):
+        row = []
+        files = self.bridge.files_menu.entry_callback(self.bridge)
+        if files:
+            row.append({'text': '📎 文件', 'callback_data': files})
+        stop = self.stop.button(state, source, phase) if source is not None else None
+        if stop:
+            row.append(stop)
+        return {'inline_keyboard': [row] if row else []}
 
     async def update(self):
         if self.bridge.telegram is None or not self.bridge.owner_allowed():
@@ -80,8 +96,11 @@ class SingleChatActivity:
             if source is None:
                 if cursor != state['cursor']:
                     self.save(state)
+                if state.get('closed') and state.get('message_id') and state.get('text'):
+                    await self.publish(state, state['text'], self.markup(state), self.clock())
                 return
             state = {'cursor': state['cursor'], 'source_id': source['id'], 'bot_id': bot_id,
+                     'media_group_id': source['media_group_id'],
                      'started_at': source['received_ms'] / 1000}
         else:
             source = self.store.db.execute('SELECT * FROM inbox WHERE id=?', (state['source_id'],)).fetchone()
@@ -91,6 +110,8 @@ class SingleChatActivity:
             return
 
         now = self.clock()
+        if not state.get('stop_token'):
+            state['stop_token'] = secrets.token_urlsafe(12)
         turn_id = source['turn_id']
         if turn_id:
             state['turn_id'] = turn_id
@@ -131,22 +152,27 @@ class SingleChatActivity:
         if model:
             text += '\n' + status_model_label(model)
         model_key = list(model) if model else None
+        markup = self.markup(state, source, phase)
         if (not terminal and phase == state.get('phase') and model_key == state.get('model')
+                and markup == state.get('markup')
                 and now - state.get('updated_at', 0) < INTERVAL):
             return
         if state.get('delivery') not in ('sending', 'uncertain', 'failed'):
-            await self.publish(state, text, now)
-        if terminal and (state.get('text') == text or state.get('delivery') in ('sending', 'uncertain', 'failed')):
+            await self.publish(state, text, markup, now)
+        sent = state.get('text') == text and state.get('markup') == markup
+        if terminal and (sent or state.get('delivery') in ('sending', 'uncertain', 'failed')):
             state['closed'] = True
             self.save(state)
             self.wake.set()
-        elif state.get('text') == text:
+        elif sent:
             state['phase'] = phase
             state['model'] = model_key
             self.save(state)
 
-    async def publish(self, state, text, now):
-        if text == state.get('text') or now < state.get('retry_at', 0) or not self.bridge.owner_allowed():
+    async def publish(self, state, text, markup, now):
+        if ((text == state.get('text') and markup == state.get('markup'))
+                or state.get('delivery') == 'failed' or now < state.get('retry_at', 0)
+                or not self.bridge.owner_allowed()):
             return
         message_id = state.get('message_id')
         route = {'chat_id': self.bridge.owner}
@@ -159,7 +185,7 @@ class SingleChatActivity:
         telegram = self.bridge.telegram
         try:
             result = await telegram.call('editMessageText' if message_id else 'sendMessage',
-                                         **route, text=text)
+                                         **route, text=text, reply_markup=markup)
             if not message_id:
                 if not isinstance(result, dict) or not result.get('message_id'):
                     raise ConnectionError('Status creation acknowledgement unavailable')
@@ -174,7 +200,7 @@ class SingleChatActivity:
                 self.save(state)
                 LOG.warning('Single-chat status delivery failed (%s)', type(error).__name__)
                 return
-        state.update(delivery='sent', text=text, updated_at=now, retry_at=0)
+        state.update(delivery='sent', text=text, markup=markup, updated_at=now, retry_at=0)
         self.save(state)
 
     async def loop(self):

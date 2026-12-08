@@ -506,8 +506,9 @@ class Bridge:
         self.telegram = None
         self.bot_id = None
         self.single_activity = None
-        self.settings_menu = self.usage = None
+        self.settings_menu = self.usage = self.files_menu = None
         if config.get('mode') == 'single' and config.get('single_chat_menus') is True:
+            from files_menu import FilesMenu
             from settings_menu import SettingsMenu
             from single_chat_activity import SingleChatActivity
             from usage_card import UsageCard
@@ -521,6 +522,7 @@ class Bridge:
                 self.store.set('offset', 0)
             self.settings_menu = SettingsMenu(self)
             self.usage = UsageCard(self)
+            self.files_menu = FilesMenu(self)
             self.single_activity = SingleChatActivity(self)
             self.codex.on_account_event = self.usage.on_account_event
 
@@ -550,6 +552,8 @@ class Bridge:
     def record_item(self, turn_id, item, completed_ms=None, replay=False):
         if not self.thread_allowed(self.thread_id):
             return
+        if getattr(self, 'single_activity', None) is not None:
+            self.files_menu.observe_turn(turn_id)
         self.store.images.observe(turn_id, item, completed_ms)
         if item.get("type") != "agentMessage" or not item.get("text", "").strip():
             return
@@ -578,6 +582,8 @@ class Bridge:
         turns = {turn["id"]: turn for turn in await self.codex.turns(limit=30)}
         if getattr(self, 'single_activity', None) is not None:
             self.single_activity.observe_turns(turns.values())
+            for turn_id in turns:
+                self.files_menu.observe_turn(turn_id)
         for row in self.store.db.execute("SELECT * FROM inbox WHERE state='dispatching'").fetchall():
             found = None
             for turn_id in list(turns)[:5]:
@@ -648,7 +654,8 @@ class Bridge:
             if origin.get('message_thread_id') or origin.get('is_topic_message'):
                 self.store.accept(update)
                 return
-            if self.settings_menu.ingest(update) or self.usage.ingest(update):
+            if (self.settings_menu.ingest(update) or self.usage.ingest(update)
+                    or self.files_menu.ingest(update) or self.single_activity.stop.ingest(update)):
                 return
         accepted = message if permitted(message, self.access(), self.owner) else None
         self.store.accept(update, accepted)
@@ -851,6 +858,7 @@ class Bridge:
                 reply = ("已连接你的 Codex 会话，直接发送消息就能继续。\n\n"
                          "/model 打开模型、强度、速度和格式按钮\n"
                          "/usage 查看或开启额度卡\n"
+                         "/files 查看 Codex 回传过的文件\n"
                          "/status 查看当前会话及参数\n"
                          "/stop 停止当前任务\n\n"
                          "支持文字、图片和文件，附件上限 20 MB。")
@@ -1079,6 +1087,8 @@ class Bridge:
                     commands = BOT_COMMANDS
                     if self.usage is not None:
                         commands = [*commands, {'command': 'usage', 'description': '查看或开启置顶额度卡'}]
+                    if getattr(self, 'single_activity', None) is not None:
+                        commands = [*commands, {'command': 'files', 'description': '查看 Codex 回传文件'}]
                     registered = await self.telegram.call("getMyCommands", scope=scope)
                     if registered != commands:
                         await self.telegram.call("setMyCommands", scope=scope, commands=commands)
@@ -1095,7 +1105,9 @@ class Bridge:
                 if self.settings_menu is not None:
                     loops.extend((self.settings_menu.loop(), self.usage.loop()))
                 if getattr(self, 'single_activity', None) is not None:
-                    loops.append(self.single_activity.loop())
+                    self.single_activity.stop.recover()
+                    self.files_menu.recover()
+                    loops.extend((self.single_activity.loop(), self.single_activity.stop.loop(), self.files_menu.loop()))
                 tasks = [asyncio.create_task(coro) for coro in loops]
                 try:
                     await asyncio.gather(*tasks)
