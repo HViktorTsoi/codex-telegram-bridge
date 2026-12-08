@@ -526,11 +526,11 @@ class SessionPicker:
         self.operation(thread_id, target, 'active')
         return target
 
-    async def bound_panel(self, update, target, already=False, catalog=None):
+    async def bound_panel(self, update, target, already=False, catalog=None, *, notice=None):
         self.router.session_scope.require(target['thread_id'])
         directory = await self.directory(target['thread_id'])
-        text = (('此会话已经绑定。' if already else '已绑定，立即生效。') +
-                f"\n\n请进入话题「{target['name']}」继续聊天。\nID：{target['thread_id']}\n目录：{directory}\n"
+        heading = notice or ('此会话已经绑定。' if already else '已绑定，立即生效。')
+        text = (heading + f"\n\n请进入话题「{target['name']}」继续聊天。\nID：{target['thread_id']}\n目录：{directory}\n"
                 '在该话题发送 /status 可核对会话。')
         await self.panel(update, text, [
             [('修改名称', 'rename:start', {'thread_id': target['thread_id']})],

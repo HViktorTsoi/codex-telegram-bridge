@@ -253,6 +253,8 @@ class RenamerTests(unittest.IsolatedAsyncioTestCase):
         await self.click(review, '确认改名')
         self.assert_titles('命令改名', key='instagram', tid='instagram-native', topic=22)
         self.assertEqual(self.panel().get('message_thread_id'), 22)
+        self.assertIn('Codex 会话已改名为「命令改名」', self.panel()['text'])
+        self.assertIn('Telegram 已确认话题改名。客户端可能仍显示旧标题。', self.panel()['text'])
         self.assertTrue(all(params.get('message_thread_id') == 22 for method, params in self.telegram.calls
                             if method == 'sendMessage'))
 
@@ -314,6 +316,9 @@ class RenamerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.panel().get('message_thread_id'))
         await self.click(self.panel(), '确认改名')
         self.assertIsNone(self.panel().get('message_thread_id'))
+        self.assertIn('Codex 会话已改名为「All 选中的名字」', self.panel()['text'])
+        self.assertIn('Telegram 已确认话题改名。客户端可能仍显示旧标题。', self.panel()['text'])
+        self.assertIn('修改名称', str(self.panel()['reply_markup']))
         self.assert_titles('All 选中的名字', key='instagram', tid='instagram-native', topic=22)
 
     async def test_native_response_lost_resumes_same_name_without_new_session(self):
@@ -336,7 +341,19 @@ class RenamerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.writes), 1)
         self.assertEqual(self.native_threads['meeting-native']['name'], '话题新名称')
         self.assertEqual(self.topic_names[11], '话题新名称')
-        self.topic_error = TelegramError('editForumTopic', 400, 'TOPIC_NOT_MODIFIED')
+        self.topic_error = TelegramError('editForumTopic', 400, 'Bad Request: TOPIC_NOT_MODIFIED')
+        await self.resume()
+        self.assert_titles('话题新名称')
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_generic_not_modified_error_does_not_confirm_topic_change(self):
+        review = await self.review('话题新名称')
+        self.topic_error = TelegramError('editForumTopic', 400, 'Bad Request: message is not modified')
+        await self.click(review, '确认改名')
+        self.assertEqual(self.native_threads['meeting-native']['name'], '话题新名称')
+        self.assertEqual(self.topic_names[11], '会议记录')
+        self.assertEqual(self.router.targets['meeting']['name'], '会议记录')
+        self.assertIn('Telegram 话题仍待同步', self.panel()['text'])
         await self.resume()
         self.assert_titles('话题新名称')
         self.assertEqual(len(self.writes), 1)
