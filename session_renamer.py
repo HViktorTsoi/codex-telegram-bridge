@@ -363,8 +363,8 @@ class SessionRenamer:
                     if result is not True:
                         raise ConnectionError('Topic rename response unavailable')
                 except TelegramError as error:
-                    if error.code != 400 or not any(term in str(error).lower() for term in
-                                                   ('topic_not_modified', 'topic not modified', 'message is not modified')):
+                    description = str(error).lower().partition(' 400 ')[2].removeprefix('bad request: ').strip()
+                    if error.code != 400 or description not in ('topic_not_modified', 'topic not modified'):
                         raise
                 self._target(draft)
                 self._save(draft['id'], stage='config_pending', error=None)
@@ -395,9 +395,11 @@ class SessionRenamer:
         return await self.finished(update, self.router.targets[binding['key']])
 
     async def finished(self, update, target):
+        text = (f"Codex 会话已改名为「{target['name']}」。\n"
+                'Telegram 已确认话题改名。客户端可能仍显示旧标题。')
         if self._topic(update):
-            return await self._panel(update, f"已同步 Codex 会话和 Telegram 话题名称\n{target['name']}", [])
-        return await self.picker.bound_panel(update, target)
+            return await self._panel(update, text, [])
+        return await self.picker.bound_panel(update, target, notice=text)
 
     async def handle(self, update, action, data):
         if not self.router.owner_allowed():

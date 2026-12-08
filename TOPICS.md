@@ -213,6 +213,10 @@ Confirmation updates `thread/name/set`, verifies the same native ID, calls
 starts a model turn or changes the IDs, history, active work, model, permissions,
 explicit aliases or target key. The `ui_renames` and `ui_rename_prompts` ledgers
 preserve exact bindings and progress through native, topic and local-save stages.
+The result reports Telegram's acknowledgement of the edit. Some Telegram apps
+may still display the old title of a private bot topic. A fresh Telegram Web
+session can show the server title. [Telegram issue #915](https://github.com/tdlib/telegram-bot-api/issues/915)
+
 If a stage fails after a partial update, **继续同步名称** on the home panel or
 the bound conversation's rename entry continues that operation. Repeated
 confirmation does not create another conversation or topic. A changed binding

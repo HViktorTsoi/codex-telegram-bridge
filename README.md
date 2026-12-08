@@ -7,7 +7,7 @@
 可以把仓库地址和下列文字发给目标机器上的 agent。私有仓库需要先为该机器或 agent 使用的 GitHub 账号配置读取权限；Bot Token、Telegram 用户 ID 和实际会话绑定不在仓库里，需要在目标机器上配置。环境要求见下方“环境”一节。
 
 ```text
-请部署 https://github.com/HViktorTsoi/codex-telegram-bridge，使用 v0.11.62 或更新的稳定版本。
+请部署 https://github.com/HViktorTsoi/codex-telegram-bridge，使用 v0.11.63 或更新的稳定版本。
 
 先阅读 README.md、DEPLOYMENT.md 和 TOPICS.md，检查目标机器的 Python、tmux 和 Codex 服务。
 复用本机已有 Codex app-server，列出并核对我要绑定的原 session；绑定时保持原 thread ID，不新建或 fork。
@@ -138,6 +138,8 @@ socket 路径应指向实际使用的已有服务；使用另一个新服务不�
 确认卡显示目标 Bot。对于从 All 新建的会话，确认卡还显示首条任务的简短摘录。同一 Codex 会话重建话题后也可核对这段摘录。附件仅显示通用提示。
 
 确认后依次更新原 Codex 会话名、同一个 Telegram 话题名和本机绑定记录。会话 ID、话题 ID、历史、正在执行的任务、模型和权限保持原值；既有显式别名和 target key 继续可用。改名只使用元数据接口，不调用模型生成。名称须为非空单行，最多 90 个 UTF-16 单元（部分表情占两个），不能与本机其他已绑定会话重名。
+
+Telegram 接受改名后，部分客户端可能仍显示旧话题标题。改名结果会提示这一情况，`/sessions` 显示已保存的新名称。可用更新版本的 Telegram 或新登录的 Telegram Web 核对话题标题。[Telegram 已知问题](https://github.com/tdlib/telegram-bot-api/issues/915)
 
 改名进度持久保存；Codex 已改名而 Telegram 暂时同步失败时，可在 `/sessions` 首页或该会话的“修改名称”入口点击“继续同步名称”，沿用原会话与话题继续处理。绑定或名称在同步中被其他操作修改时会停止并提示核对，不改投其他会话；话题已失效时先修复绑定。
 
