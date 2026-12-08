@@ -486,9 +486,11 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assert_status_keyboard(final, '已完成')
         self.assert_no_drafts()
 
-    async def test_completed_history_is_muted_after_restart_and_long_final_keeps_regular_style(self):
+    async def test_completed_history_uses_small_type_after_restart_and_live_preview_keeps_footer(self):
+        self.bridges['a'].config['preview_body_style'] = 'footer'
+        self.restart()
         self.output('过程一 **读取**。', iid='progress-1')
-        self.output('过程二。[参考](https://example.com)\n\n```text\n样例代码\n```', iid='progress-2')
+        self.output('过程二。[参考](https://example.com)\n\n## 原标题\n\n```text\n样例代码\n```', iid='progress-2')
         await self.update()
         final = '正式结果\n\n' + '数据' * 2000
         self.output(final, iid='final')
@@ -498,13 +500,16 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         rows = await self.drain()
 
         live, history, *final_packets = [params for _, params in self.sends()]
-        self.assertIn('markdown', live['rich_message'])
+        self.assertIn('<footer>过程一 <strong>读取</strong>。</footer>', live['rich_message']['html'])
         self.assertIs(history['disable_notification'], True)
         self.assertNotIn('reply_markup', history)
-        self.assertIn('<footer>过程一 <strong>读取</strong>。</footer>', history['rich_message']['html'])
-        self.assertIn('────────────', history['rich_message']['html'])
-        self.assertIn('<a href="https://example.com">参考</a>', history['rich_message']['html'])
-        self.assertIn('<pre><code', history['rich_message']['html'])
+        history_html = history['rich_message']['html']
+        self.assertIn('<h6>过程一 <strong>读取</strong>。</h6>', history_html)
+        self.assertNotIn('<footer>', history_html)
+        self.assertIn('────────────', history_html)
+        self.assertIn('<a href="https://example.com">参考</a>', history_html)
+        self.assertIn('<h2>原标题</h2>', history_html)
+        self.assertIn('<pre><code', history_html)
         self.assertGreater(len(final_packets), 1)
         self.assertEqual(''.join(packet['rich_message']['markdown'] for packet in final_packets), final)
         self.assertEqual(''.join(text for _, text, _ in rows[1:]), final)
@@ -523,7 +528,7 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
 
         attempted, history, final = self.sends()
-        self.assertIn('<footer>过程', attempted[1]['rich_message']['html'])
+        self.assertIn('<h6>过程', attempted[1]['rich_message']['html'])
         self.assertEqual(history, ('sendRichMessage', dict(attempted[1], rich_message={'markdown': '过程 **摘要**。'})))
         self.assertEqual(final[1]['rich_message'], {'markdown': '正式 **结果**。'})
         self.assertEqual(len(self.messages), 2)
