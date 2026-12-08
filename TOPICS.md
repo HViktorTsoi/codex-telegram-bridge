@@ -321,6 +321,11 @@ an interrupted operation. An acknowledged binding can resume delivery after a
 restart, while an ambiguous creation response requires checking existing sessions
 or topics before taking further action.
 
+An instance can set `all_new_session` with `model` and `effort` in its top-level
+Bot configuration. This applies to new sessions from the one-click selector.
+The bridge saves the chosen pair on the native session and verifies it before
+dispatch. Pending retries use the pair saved with the original creation.
+
 Find held content under `/sessions` → **待发送**. Cancelled, expired or stale UI
 never falls back to the root session. Creator and dispatch ForceReply inputs,
 plain-text explicit aliases and slash commands retain their existing paths.

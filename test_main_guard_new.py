@@ -21,7 +21,11 @@ class MainGuardNewSessionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixtures.MainGuardTests.asyncSetUp(self)
         self.created_threads = {}
+        self.thread_settings = {}
         self.start_error = None
+        self.start_settings_overrides = {}
+        self.settings_update_error = None
+        self.resume_settings_overrides = {}
         original_call = self.router.catalog_call
 
         async def native(method, params):
@@ -32,11 +36,30 @@ class MainGuardNewSessionTests(unittest.IsolatedAsyncioTestCase):
                 self.created_threads[tid] = thread
                 if self.start_error:
                     raise self.start_error  # The session exists even if the response was lost.
-                return {'thread': dict(thread)}
+                receipt = {'thread': dict(thread)}
+                if 'model' in params:
+                    receipt.update(model=params['model'],
+                                   reasoningEffort=params.get('config', {}).get('model_reasoning_effort'))
+                receipt.update(self.start_settings_overrides)
+                return receipt
             if method == 'thread/name/set':
                 self.native_calls.append((method, dict(params)))
                 self.created_threads[params['threadId']]['name'] = params['name']
                 return {}
+            if method == 'thread/settings/update':
+                self.native_calls.append((method, dict(params)))
+                tid = params['threadId']
+                if tid not in self.created_threads:
+                    raise AssertionError('Settings update targeted an existing session')
+                self.thread_settings[tid] = {'model': params['model'], 'reasoningEffort': params['effort']}
+                if self.settings_update_error:
+                    raise self.settings_update_error  # The settings persisted despite the lost response.
+                return {}
+            if method == 'thread/resume':
+                self.native_calls.append((method, dict(params)))
+                tid = params['threadId']
+                return {'thread': dict(self.created_threads[tid]), **self.thread_settings.get(tid, {}),
+                        **self.resume_settings_overrides}
             if method == 'thread/read' and params['threadId'] in self.created_threads:
                 self.native_calls.append((method, dict(params)))
                 return {'thread': dict(self.created_threads[params['threadId']])}
@@ -56,6 +79,97 @@ class MainGuardNewSessionTests(unittest.IsolatedAsyncioTestCase):
     def attempts(self):
         return (sum(method == 'thread/start' for method, _ in self.native_calls),
                 sum(method == 'createForumTopic' for method, _ in self.telegram.calls))
+
+    def configure_all_defaults(self, model='gpt-6.2-sol', effort='max'):
+        defaults = {'model': model, 'effort': effort}
+        self.router.config['all_new_session'] = defaults
+        path = self.path / 'config.json'
+        config = json.loads(path.read_text())
+        config['all_new_session'] = defaults
+        path.write_text(json.dumps(config))
+
+    async def test_all_new_session_uses_configured_model_and_effort(self):
+        self.configure_all_defaults()
+        original, panel = await self.send('给新会话的首条任务')
+        await self.click(panel, '新建对话')
+
+        starts = [params for method, params in self.native_calls if method == 'thread/start']
+        self.assertEqual(starts, [{'cwd': str(Path.home().resolve()), 'model': 'gpt-6.2-sol',
+                                   'config': {'model_reasoning_effort': 'max'}}])
+        target = self.new_target()
+        tid = target['thread_id']
+        self.assertIn(('thread/settings/update', {'threadId': tid, 'model': 'gpt-6.2-sol', 'effort': 'max'}),
+                      self.native_calls)
+        self.assertIn(('thread/resume', {'threadId': tid, 'excludeTurns': True}), self.native_calls)
+        self.assertEqual(self.thread_settings[tid], {'model': 'gpt-6.2-sol', 'reasoningEffort': 'max'})
+        row, = self.inbox(target['key'])
+        self.assertEqual((row['id'], row['text']), (original['update_id'], '给新会话的首条任务'))
+
+    async def test_mismatched_creation_settings_do_not_deliver_or_create_twice(self):
+        self.configure_all_defaults()
+        self.start_settings_overrides['reasoningEffort'] = 'low'
+        _, panel = await self.send('保留未发送的首条任务')
+        retry = await self.click(panel, '新建对话')
+        self.assertEqual(self.attempts(), (1, 0))
+        self.assertEqual(len(self.created_threads), 1)
+        self.assertEqual(self.router.picker.guard.pending_count(), 1)
+        self.assertTrue(all(not self.inbox(key) for key in self.router.bridges))
+
+        self.start_settings_overrides.clear()
+        await self.click(retry, '重试')
+        self.assertEqual(self.attempts(), (1, 0))
+        self.assertEqual(self.router.picker.guard.pending_count(), 1)
+
+    async def test_lost_settings_ack_reuses_the_same_thread_and_frozen_defaults(self):
+        self.configure_all_defaults()
+        self.settings_update_error = asyncio.TimeoutError()
+        original, panel = await self.send('模型确认后才发送的原消息')
+        retry = await self.click(panel, '新建对话')
+        self.assertEqual(self.attempts(), (1, 0))
+        tid, = self.created_threads
+        self.assertEqual(self.router.picker.guard.pending_count(), 1)
+        self.assertEqual(self.inbox('meeting'), [])
+        self.assertEqual(self.inbox('instagram'), [])
+
+        self.configure_all_defaults('gpt-6.2-astra', 'high')
+        self.settings_update_error = None
+        await self.click(retry, '重试')
+
+        self.assertEqual(self.attempts(), (1, 1))
+        settings_calls = [params for method, params in self.native_calls if method == 'thread/settings/update']
+        self.assertTrue(settings_calls)
+        self.assertTrue(all(params == {'threadId': tid, 'model': 'gpt-6.2-sol', 'effort': 'max'}
+                            for params in settings_calls))
+        self.assertIn(('thread/resume', {'threadId': tid, 'excludeTurns': True}), self.native_calls)
+        self.assertEqual(self.thread_settings[tid], {'model': 'gpt-6.2-sol', 'reasoningEffort': 'max'})
+        target = self.new_target()
+        self.assertEqual(target['thread_id'], tid)
+        row, = self.inbox(target['key'])
+        self.assertEqual((row['id'], row['text']), (original['update_id'], '模型确认后才发送的原消息'))
+
+    async def test_unverified_persisted_settings_hold_first_message(self):
+        self.configure_all_defaults()
+        self.resume_settings_overrides['reasoningEffort'] = 'low'
+        _, panel = await self.send('只有设置确认后才投递')
+        await self.click(panel, '新建对话')
+
+        self.assertEqual(self.attempts(), (1, 0))
+        self.assertEqual(self.router.picker.guard.pending_count(), 1)
+        self.assertTrue(all(not self.inbox(key) for key in self.router.bridges))
+
+    async def test_all_defaults_do_not_change_sessions_wizard(self):
+        self.configure_all_defaults()
+        _, menu = await self.send('/sessions', topic=11)
+        browser = await self.click(menu, '新建会话')
+        await self.click(browser, '使用当前目录')
+        prompt = self.telegram.messages[self.telegram.next_id]
+        _, review = await self.send('向导新会话', reply_to_message=prompt)
+        await self.click(review, '确认新建并连接')
+
+        starts = [params for method, params in self.native_calls if method == 'thread/start']
+        self.assertEqual(starts, [{'cwd': str(Path.home().resolve())}])
+        self.assertTrue(all(method != 'thread/settings/update' for method, _ in self.native_calls))
+        self.assertEqual(self.attempts(), (1, 1))
 
     async def test_one_click_creates_in_home_and_queues_only_the_chosen_message(self):
         await self.send('之前的消息仍在待发送区')
@@ -129,9 +243,11 @@ class MainGuardNewSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.inbox('instagram'), [])
 
         self.telegram.create_error = None
+        self.configure_all_defaults()  # The existing native session predates the setting.
         await self.click(retry, '重试')
 
         self.assertEqual(self.attempts(), (1, 2))
+        self.assertTrue(all(method != 'thread/settings/update' for method, _ in self.native_calls))
         row, = self.inbox(self.new_target()['key'])
         self.assertEqual(row['id'], original['update_id'])
 
