@@ -505,9 +505,11 @@ class Bridge:
         self.last_error, self.username, self.last_poll_at = None, None, None
         self.telegram = None
         self.bot_id = None
+        self.single_activity = None
         self.settings_menu = self.usage = None
         if config.get('mode') == 'single' and config.get('single_chat_menus') is True:
             from settings_menu import SettingsMenu
+            from single_chat_activity import SingleChatActivity
             from usage_card import UsageCard
 
             # The menu binding has one exact native thread and the private chat root.
@@ -519,6 +521,7 @@ class Bridge:
                 self.store.set('offset', 0)
             self.settings_menu = SettingsMenu(self)
             self.usage = UsageCard(self)
+            self.single_activity = SingleChatActivity(self)
             self.codex.on_account_event = self.usage.on_account_event
 
     def access(self):
@@ -565,12 +568,16 @@ class Bridge:
                 self.store.enqueue(f"turn:{turn['id']}:status", route["chat_id"], text)
         with self.store.db:
             self.store.db.execute("UPDATE inbox SET state='done' WHERE turn_id=?", (turn["id"],))
+        if getattr(self, 'single_activity', None) is not None:
+            self.single_activity.wake.set()
 
     async def reconcile(self, replay=False):
         """Recover outputs after reconnect without re-executing accepted input."""
         if not self.thread_allowed(self.thread_id):
             return []
         turns = {turn["id"]: turn for turn in await self.codex.turns(limit=30)}
+        if getattr(self, 'single_activity', None) is not None:
+            self.single_activity.observe_turns(turns.values())
         for row in self.store.db.execute("SELECT * FROM inbox WHERE state='dispatching'").fetchall():
             found = None
             for turn_id in list(turns)[:5]:
@@ -609,9 +616,12 @@ class Bridge:
                     if not isinstance(thread, dict) or thread.get('id') != self.thread_id:
                         raise RpcError('Resumed thread does not match configured binding')
                     self.target['name'] = thread.get('name') or '当前会话'
+                    self.single_activity.models.observe(result)
                 async with self.dispatch_lock:
                     await self.reconcile(replay=True)
                 self.ready.set()
+                if getattr(self, 'single_activity', None) is not None:
+                    self.single_activity.wake.set()
                 self.last_error = None
                 LOG.info("Connected to existing Codex thread %s", self.thread_id)
                 if notify:
@@ -627,6 +637,8 @@ class Bridge:
             finally:
                 self.ready.clear()
                 await self.codex.close()
+                if getattr(self, 'single_activity', None) is not None:
+                    self.single_activity.wake.set()
             await asyncio.sleep(3)
 
     def ingest_update(self, update):
@@ -642,6 +654,8 @@ class Bridge:
         self.store.accept(update, accepted)
         if accepted:
             LOG.info('Accepted Telegram update %s', update['update_id'])
+            if getattr(self, 'single_activity', None) is not None:
+                self.single_activity.wake.set()
 
     async def poll_loop(self):
         allowed_updates = ['message'] if self.settings_menu is None else ['message', 'callback_query']
@@ -954,6 +968,9 @@ class Bridge:
                     self.store.db.execute("UPDATE inbox SET state='failed' WHERE client_id=? AND state IN ('pending','dispatching')",
                                           (row["client_id"],))
                 self.store.enqueue(f"input:{row['id']}:failed", row["chat_id"], "Codex 未接受这条消息，请检查会话状态后重试。")
+            finally:
+                if getattr(self, 'single_activity', None) is not None:
+                    self.single_activity.wake.set()
 
     async def handle_server_event(self, event):
         """Allow a topic router to handle structured native interactions."""
@@ -1077,6 +1094,8 @@ class Bridge:
                 ]
                 if self.settings_menu is not None:
                     loops.extend((self.settings_menu.loop(), self.usage.loop()))
+                if getattr(self, 'single_activity', None) is not None:
+                    loops.append(self.single_activity.loop())
                 tasks = [asyncio.create_task(coro) for coro in loops]
                 try:
                     await asyncio.gather(*tasks)

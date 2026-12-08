@@ -1,9 +1,9 @@
 """Durable temporary body previews beside a single live status draft."""
 import hashlib
 import json
-import re
 
-from message_format import formatting_error, normalize_local_links, plain_chunks, utf16_size
+from message_format import formatting_error, normalize_local_links, utf16_size
+from status_turn_model import status_model_label
 
 
 STOP_REQUEST_KEY = 'status_stop_v1:'
@@ -107,12 +107,7 @@ class CompletionPreview:
     @staticmethod
     def status_markup(status, stop_callback=None, files_callback=None, *, model_settings=None):
         heading = status.partition('\n')[0].strip(' ━═─=\t') or '任务已收到。'
-        model_label = '模型待确认'
-        if model_settings:
-            model, effort = model_settings
-            match = re.fullmatch(r'gpt-(\d+(?:\.\d+)*)(?:-([a-z]+))?(?:-\d{4}-\d{2}-\d{2})?', model)
-            short = (match[2] or 'gpt') + match[1] if match else model
-            model_label = next(plain_chunks(f"{short} {effort or '默认'}", 50))
+        model_label = status_model_label(model_settings) if model_settings else '模型待确认'
         rows = [[{'text': label, 'disabled': {}}] for label in (heading, model_label)]
         if files_callback:
             rows[0].append({'text': '📎 文件', 'callback_data': files_callback})
