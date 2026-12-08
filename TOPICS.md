@@ -463,6 +463,10 @@ uploads. Only the final reply's last text packet has a normal notification;
 failed/interrupted output retains its combined body and corresponding status
 explanation, with only its last packet notifying.
 
+For Rich output, ordinary paragraphs in the successful process record use
+Telegram’s theme-secondary footer text. Existing quotes, lists, code and tables
+keep their structure. Packets containing Markdown images use ordinary Markdown.
+
 Successful text no longer appends “✅ 本轮任务已完成”. The final reply's last
 packet retains the durable terminal keyboard. After an explicit delivery ACK,
 the bridge cleans up that task's temporary body preview by its saved message ID.
@@ -487,10 +491,9 @@ explicit `footer` gives ordinary top-level paragraphs small theme-secondary text
 without a quote frame. Headings, lists, existing quotes, code and tables keep
 their normal structure. The client theme and text-size settings choose exact
 colors and sizes. Validate a single target first if using Footer, then optionally
-set it globally for targets without overrides. These styles change only the
-intermediate preview, not formal process text, final replies, controls or saved
-source. Plain output and formatting fallback preserve the original text; a code
-upgrade does not automatically enable Footer.
+set it globally for targets without overrides. This setting controls the live
+preview. The completed process record follows the Rich output rules above.
+Plain output and formatting fallback preserve the original text.
 
 ### Explicit compatibility styles
 

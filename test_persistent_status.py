@@ -486,6 +486,76 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assert_status_keyboard(final, '已完成')
         self.assert_no_drafts()
 
+    async def test_completed_history_is_muted_after_restart_and_long_final_keeps_regular_style(self):
+        self.output('过程一 **读取**。', iid='progress-1')
+        self.output('过程二。[参考](https://example.com)\n\n```text\n样例代码\n```', iid='progress-2')
+        await self.update()
+        final = '正式结果\n\n' + '数据' * 2000
+        self.output(final, iid='final')
+        self.delivery().seal(self.turn(status='completed'))
+        self.assertIsNotNone(self.delivery().next_row())  # Persist the completed packets before restarting.
+        self.restart()
+        rows = await self.drain()
+
+        live, history, *final_packets = [params for _, params in self.sends()]
+        self.assertIn('markdown', live['rich_message'])
+        self.assertIs(history['disable_notification'], True)
+        self.assertNotIn('reply_markup', history)
+        self.assertIn('<footer>过程一 <strong>读取</strong>。</footer>', history['rich_message']['html'])
+        self.assertIn('────────────', history['rich_message']['html'])
+        self.assertIn('<a href="https://example.com">参考</a>', history['rich_message']['html'])
+        self.assertIn('<pre><code', history['rich_message']['html'])
+        self.assertGreater(len(final_packets), 1)
+        self.assertEqual(''.join(packet['rich_message']['markdown'] for packet in final_packets), final)
+        self.assertEqual(''.join(text for _, text, _ in rows[1:]), final)
+        self.assertTrue(all(packet['disable_notification'] is True for packet in final_packets[:-1]))
+        final_tail = final_packets[-1]
+        self.assertIs(final_tail['disable_notification'], False)
+        self.assert_status_keyboard(final_tail, '已完成')
+        self.assertTrue(all(packet['message_thread_id'] == 42 for packet in (history, *final_packets)))
+
+    async def test_completed_history_html_rejection_retries_same_history_as_rich_markdown(self):
+        self.delivery().watch(self.turn())
+        self.output('过程 **摘要**。', iid='progress')
+        self.output('正式 **结果**。', iid='final')
+        self.delivery().seal(self.turn(status='completed'))
+        self.failures['sendRichMessage'] = [TelegramError('sendRichMessage', 400, 'invalid HTML')]
+        await self.drain()
+
+        attempted, history, final = self.sends()
+        self.assertIn('<footer>过程', attempted[1]['rich_message']['html'])
+        self.assertEqual(history, ('sendRichMessage', dict(attempted[1], rich_message={'markdown': '过程 **摘要**。'})))
+        self.assertEqual(final[1]['rich_message'], {'markdown': '正式 **结果**。'})
+        self.assertEqual(len(self.messages), 2)
+        self.assert_status_keyboard(final[1], '已完成')
+
+    async def test_completed_history_in_plain_mode_stays_plain(self):
+        self.bridges['a'].store.set('output_format', 'plain')
+        self.delivery().watch(self.turn())
+        self.output('过程 **原文**。', iid='progress')
+        self.output('正式 **结果**。', iid='final')
+        self.delivery().seal(self.turn(status='completed'))
+        await self.drain()
+
+        history, final = self.sends()
+        self.assertEqual([method for method, _ in self.sends()], ['sendMessage', 'sendMessage'])
+        self.assertEqual(history[1]['text'], '过程 **原文**。')
+        self.assertIs(history[1]['disable_notification'], True)
+        self.assertEqual(final[1]['text'], '正式 **结果**。')
+        self.assert_status_keyboard(final[1], '已完成')
+
+    async def test_completed_history_with_inline_image_keeps_the_rich_markdown(self):
+        self.delivery().watch(self.turn())
+        progress = '过程图。\n\n![远程图](https://example.com/progress.png)'
+        self.output(progress, iid='progress')
+        self.output('正式结果。', iid='final')
+        self.delivery().seal(self.turn(status='completed'))
+        await self.drain()
+
+        history, final = self.sends()
+        self.assertEqual(history[1]['rich_message'], {'markdown': progress})
+        self.assertEqual(final[1]['rich_message'], {'markdown': '正式结果。'})
+
     async def test_failed_and_interrupted_final_statuses_keep_single_normal_notification(self):
         for tid,status,label in (('a-fail','failed','失败'),('a-stop','interrupted','停止')):
             with self.subTest(status=status):

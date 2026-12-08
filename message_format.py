@@ -183,7 +183,7 @@ def formatting_reason(error):
 
 
 async def send_output(telegram, *, chat_id, text, rich_text=None, topic_id=None, label=None, media_json=None,
-                      disable_notification=None, reply_markup=None):
+                      disable_notification=None, reply_markup=None, dim_paragraphs=False):
     """Send the body only; legacy label metadata is accepted without rendering it."""
     route = {'chat_id': chat_id}
     if disable_notification is not None:
@@ -197,16 +197,27 @@ async def send_output(telegram, *, chat_id, text, rich_text=None, topic_id=None,
         return await send_image(telegram, media_json, route)
     if rich_text is not None and getattr(telegram, 'rich_supported', None) is not False:
         markdown = normalize_local_links(rich_text)
-        try:
-            result = await telegram.call('sendRichMessage', **route, rich_message={'markdown': markdown})
-            telegram.rich_supported = True
-            return result
-        except Exception as error:
-            # Never fall back on unknown delivery, throttling, permissions or a missing topic.
-            if not formatting_error(error):
-                raise
-            if getattr(error, 'code', None) == 404:
-                telegram.rich_supported = False
-            LOG.warning('Rich Markdown rejected (%s, %s); sending this source chunk as plain text',
-                        getattr(error, 'code', None), formatting_reason(error))
+        payloads = [{'markdown': markdown}]
+        if dim_paragraphs:
+            try:
+                from preview_footer import render_footer_markdown
+                html = render_footer_markdown(markdown, media_as_text=False)
+                if html and '<footer>' in html:
+                    payloads.insert(0, {'html': html})
+            except Exception:
+                LOG.warning('Muted progress rendering failed; using ordinary Markdown')
+        for payload in payloads:
+            try:
+                result = await telegram.call('sendRichMessage', **route, rich_message=payload)
+                telegram.rich_supported = True
+                return result
+            except Exception as error:
+                # Unknown delivery, throttling and routing failures must not cause a second send.
+                if not formatting_error(error):
+                    raise
+                LOG.warning('Rich output rejected (%s, %s); using fallback formatting',
+                            getattr(error, 'code', None), formatting_reason(error))
+                if getattr(error, 'code', None) == 404:
+                    telegram.rich_supported = False
+                    break
     return await telegram.call('sendMessage', **route, text=text)

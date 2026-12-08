@@ -42,6 +42,10 @@ def markdown_display(source):
     return DisplayHTML(MarkdownIt('commonmark', {'html': False}).render(source))
 
 
+def rich_display(payload):
+    return DisplayHTML(payload['html']) if 'html' in payload else markdown_display(payload['markdown'])
+
+
 class EchoQueueTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -208,12 +212,13 @@ class EchoCompletionTests(unittest.IsolatedAsyncioTestCase):
                          [(all_raw + SEPARATOR + native_raw + SEPARATOR + '已核对正文', True), (final_raw, False)])
         calls = self.sends()
         self.assertEqual(len(calls), 2)
-        history = markdown_display(calls[0][1]['rich_message']['markdown'])
+        history = rich_display(calls[0][1]['rich_message'])
         self.assertEqual(sum(tag == 'blockquote' for tag, _ in history.nodes), 2)
         self.assertIn('**All原文** ![图](/private/input.png)', ''.join(history.quoted))
         self.assertIn('<https://example.com> &copy;', ''.join(history.quoted))
         self.assertNotIn('你在 All 说', ''.join(history.quoted))
         self.assertNotIn('你在 Codex 客户端说', ''.join(history.quoted))
+        self.assertFalse(any(tag == 'blockquote' and 'footer' in path for tag, path in history.nodes))
         final = markdown_display(calls[-1][1]['rich_message']['markdown'])
         self.assertNotIn('blockquote', [tag for tag, _ in final.nodes])
         self.assertIn('h1', [tag for tag, _ in final.nodes])
@@ -225,13 +230,17 @@ class EchoCompletionTests(unittest.IsolatedAsyncioTestCase):
         self.echo(raw)
         self.output('独立最终回复', iid='final')
         self.delivery().seal(self.turn(status='completed'))
-        self.failures['sendRichMessage'] = [TelegramError('sendRichMessage', 400, "can't parse rich message")]
+        self.failures['sendRichMessage'] = [TelegramError('sendRichMessage', 400, 'invalid HTML'),
+                                            TelegramError('sendRichMessage', 400, 'invalid Markdown')]
         rows = await self.drain()
         self.assertEqual([text for _, text, _ in rows], [raw, '独立最终回复'])
-        plain = self.calls_for('sendMessage')
-        self.assertEqual(len(plain), 1)
-        self.assertEqual(plain[0][1]['text'], raw)
-        self.assertEqual(plain[0][1]['message_thread_id'], 42)
+        html_attempt, markdown_attempt, plain, final = self.sends()
+        self.assertIn('html', html_attempt[1]['rich_message'])
+        self.assertIn('markdown', markdown_attempt[1]['rich_message'])
+        self.assertEqual(plain[0], 'sendMessage')
+        self.assertEqual(plain[1]['text'], raw)
+        self.assertEqual(plain[1]['message_thread_id'], 42)
+        self.assertEqual(final[1]['rich_message'], {'markdown': '独立最终回复'})
 
     async def test_preview_rich_rejection_uses_unescaped_original_body(self):
         raw = '📩 你在 All 说：\n**原文** &copy; \\ ![图](/private/input.png)'
@@ -264,15 +273,20 @@ class EchoCompletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(''.join(text for _, text, _ in rows[:-1]), raw)
         for index, (method, params) in enumerate(self.sends()[:-1]):
             self.assertEqual(method, 'sendRichMessage')
-            markdown = params['rich_message']['markdown']
-            self.assertLessEqual(utf16_size(markdown), 3800)
-            self.assertTrue(markdown.startswith('>') if index else
-                            markdown.startswith('🖥 你在 Codex 客户端说：\n\n> '))
-            parsed = markdown_display(markdown)
-            self.assertIn('blockquote', [tag for tag, _ in parsed.nodes])
-            self.assertNotIn('你在 Codex 客户端说', ''.join(parsed.quoted))
+            parsed = rich_display(params['rich_message'])
+            text = ''.join(parsed.text).strip()
+            source = rows[index][1]
+            if index == 0:
+                source = source.removeprefix('🖥 你在 Codex 客户端说：\n')
+            self.assertLessEqual(utf16_size(text), 3800)
+            expected = '\n'.join(line.rstrip() for line in source.splitlines()).strip()
+            self.assertEqual(''.join(parsed.quoted).strip(), expected)
+            self.assertEqual('🖥 你在 Codex 客户端说：' in text, index == 0)
+            self.assertEqual([path for tag, path in parsed.nodes if tag == 'blockquote'], [()])
             self.assertTrue(params['disable_notification'])
-        self.assertFalse(self.sends()[-1][1]['disable_notification'])
+        final = self.sends()[-1][1]
+        self.assertEqual(final['rich_message'], {'markdown': '独立最终回复'})
+        self.assertFalse(final['disable_notification'])
 
     async def test_long_preview_tail_stays_quoted_and_preserves_last_literal_symbols(self):
         raw = '📩 你在 All 说：\n' + ('长行😀 **原文** ' * 1000) + '保留结尾 **字面符号** &copy;'

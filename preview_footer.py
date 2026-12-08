@@ -1,4 +1,4 @@
-"""Render preview paragraphs as small, secondary-color Telegram footers."""
+"""Render progress paragraphs as small, secondary-color Telegram footers."""
 from html import escape
 
 
@@ -11,11 +11,10 @@ def _image_text(renderer, tokens, index, options, env):
     return escape(text, quote=False)
 
 
-def render_footer_markdown(markdown):
+def render_footer_markdown(markdown, *, media_as_text=True):
     """Return safe Rich HTML while keeping structured blocks at normal size.
 
-    Parser imports and instances are local so unused preview styles have no
-    dependency on this renderer and parsing never shares mutable token state.
+    Return None for image-bearing packets that need to retain Rich Markdown media.
     """
     from markdown_it import MarkdownIt
 
@@ -25,6 +24,8 @@ def render_footer_markdown(markdown):
     parser.add_render_rule('image', _image_text)
     env = {}
     tokens = parser.parse(markdown, env)
+    if not media_as_text and any(child.type == 'image' for token in tokens for child in token.children or ()):
+        return None
     for token in tokens:
         if token.type in ('paragraph_open', 'paragraph_close') and token.level == 0:
             token.tag = 'footer'
