@@ -186,7 +186,7 @@ class ReceiverStartupTests(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(entrypoint=module):
                         calls.clear()
                         component = SimpleNamespace(owner_allowed=lambda: True, token=lambda: 'fixture',
-                            session_scope=SimpleNamespace(enabled=False), state_dir=root / module,
+                            session_scope=SimpleNamespace(enabled=False), state_dir=root / module, settings_menu=None,
                             config={'expected_bot_username': 'fixture_bot', 'telegram_state_dir': str(telegram)})
                         component.startup_call = lambda method, **kwargs: startup_call(component, method, **kwargs)
                         with patch(module + '.Telegram', return_value=Telegram()), \
@@ -220,7 +220,7 @@ class ReceiverStartupTests(unittest.IsolatedAsyncioTestCase):
                             raise AssertionError(method)
 
                     component = SimpleNamespace(owner_allowed=lambda: True, token=lambda: 'fixture',
-                        session_scope=SimpleNamespace(enabled=False), state_dir=root / module,
+                        session_scope=SimpleNamespace(enabled=False), state_dir=root / module, settings_menu=None,
                         config={'expected_bot_username': 'fixture_bot', 'telegram_state_dir': str(telegram)})
                     component.startup_call = lambda method, **kwargs: component.telegram.call(method, **kwargs)
                     with patch(module + '.Telegram', return_value=Telegram()), \
@@ -246,7 +246,7 @@ class ReceiverStartupTests(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(entrypoint=module, code=code):
                         call = AsyncMock(side_effect=TelegramError('getUpdates', code, 'fixture rejection'))
                         component = SimpleNamespace(telegram=SimpleNamespace(call=call), state_dir=root,
-                            config={}, targets={}, last_error=None, last_poll_at=None, write_health=Mock(),
+                            config={}, targets={}, last_error=None, last_poll_at=None, write_health=Mock(), settings_menu=None,
                             store=SimpleNamespace(offset=lambda: 0, get=lambda key, default: default))
                         with patch(module + '.asyncio.sleep', new_callable=AsyncMock) as sleep:
                             with self.assertRaises(TelegramError):

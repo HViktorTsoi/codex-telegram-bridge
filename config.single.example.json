@@ -1,4 +1,6 @@
 {
+  "mode": "single",
+  "single_chat_menus": true,
   "setup_required": true,
   "output_format": "rich",
   "owner_id": "YOUR_TELEGRAM_USER_ID",

@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import signal
 import sqlite3
+import sys
 import time
 
 import aiohttp
@@ -125,6 +126,9 @@ class Store:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO kv VALUES(?,?)", (key, str(value)))
 
+    def offset(self):
+        return int(self.get('offset', 0))
+
     def accept(self, update, message=None, *, reply_context=None):
         """Persist input and the next poll offset in one transaction."""
         with self.db:
@@ -138,7 +142,7 @@ class Store:
                      str(message["media_group_id"]) if message.get("media_group_id") else None,
                      reply_serialized(message, reply_context)),
                 )
-            offset = max(int(self.get("offset", 0)), update["update_id"] + 1)
+            offset = max(self.offset(), update["update_id"] + 1)
             self.db.execute("INSERT OR REPLACE INTO kv VALUES('offset',?)", (str(offset),))
 
     def pending(self):
@@ -500,6 +504,22 @@ class Bridge:
         self.ready, self.dispatch_lock = asyncio.Event(), asyncio.Lock()
         self.last_error, self.username, self.last_poll_at = None, None, None
         self.telegram = None
+        self.bot_id = None
+        self.settings_menu = self.usage = None
+        if config.get('mode') == 'single' and config.get('single_chat_menus') is True:
+            from settings_menu import SettingsMenu
+            from usage_card import UsageCard
+
+            # The menu binding has one exact native thread and the private chat root.
+            self.target = {'key': 'single', 'name': '当前会话', 'thread_id': self.thread_id,
+                           'message_thread_id': None}
+            self.root_target, self.by_topic = self.target, {}
+            self.targets, self.bridges = {'single': self.target}, {'single': self}
+            if self.store.get('offset') is None:
+                self.store.set('offset', 0)
+            self.settings_menu = SettingsMenu(self)
+            self.usage = UsageCard(self)
+            self.codex.on_account_event = self.usage.on_account_event
 
     def access(self):
         try:
@@ -584,6 +604,11 @@ class Bridge:
                 continue
             try:
                 result = await self.codex.connect()
+                if self.settings_menu is not None:
+                    thread = result.get('thread') if isinstance(result, dict) else None
+                    if not isinstance(thread, dict) or thread.get('id') != self.thread_id:
+                        raise RpcError('Resumed thread does not match configured binding')
+                    self.target['name'] = thread.get('name') or '当前会话'
                 async with self.dispatch_lock:
                     await self.reconcile(replay=True)
                 self.ready.set()
@@ -604,21 +629,31 @@ class Bridge:
                 await self.codex.close()
             await asyncio.sleep(3)
 
+    def ingest_update(self, update):
+        message = update.get('message', {})
+        if self.settings_menu is not None:
+            origin = update.get('callback_query', {}).get('message') or message
+            if origin.get('message_thread_id') or origin.get('is_topic_message'):
+                self.store.accept(update)
+                return
+            if self.settings_menu.ingest(update) or self.usage.ingest(update):
+                return
+        accepted = message if permitted(message, self.access(), self.owner) else None
+        self.store.accept(update, accepted)
+        if accepted:
+            LOG.info('Accepted Telegram update %s', update['update_id'])
+
     async def poll_loop(self):
+        allowed_updates = ['message'] if self.settings_menu is None else ['message', 'callback_query']
         while True:
             try:
-                updates = await self.telegram.call("getUpdates", offset=int(self.store.get("offset", 0)),
-                                                   timeout=25, allowed_updates=["message"])
+                updates = await self.telegram.call("getUpdates", offset=self.store.offset(),
+                                                   timeout=25, allowed_updates=allowed_updates)
                 self.last_poll_at = time.time()
                 if self.last_error and self.last_error.startswith("Telegram"):
                     self.last_error = None
-                access = self.access()
                 for update in updates:
-                    message = update.get("message", {})
-                    accepted = message if permitted(message, access, self.owner) else None
-                    self.store.accept(update, accepted)
-                    if accepted:
-                        LOG.info("Accepted Telegram update %s", update["update_id"])
+                    self.ingest_update(update)
             except TelegramError as error:
                 if error.code in {401, 409}:
                     from recovery_fault import record_poll_failure
@@ -798,6 +833,13 @@ class Bridge:
                      "语音和视频可接收为文件，尚未自动转写或提取视频帧。\n"
                      "参数修改从下一轮开始生效，沿用此会话的上下文。\n"
                      "会话忙碌时，新消息会作为补充要求加入当前任务。电脑和 Codex 服务运行期间可用。")
+            if self.settings_menu is not None:
+                reply = ("已连接你的 Codex 会话，直接发送消息就能继续。\n\n"
+                         "/model 打开模型、强度、速度和格式按钮\n"
+                         "/usage 查看或开启额度卡\n"
+                         "/status 查看当前会话及参数\n"
+                         "/stop 停止当前任务\n\n"
+                         "支持文字、图片和文件，附件上限 20 MB。")
         elif command in {"/model", "/effort", "/speed"}:
             reply = await self.model_command(command, argument, update_id=update_id)
         elif command == '/format':
@@ -1003,10 +1045,11 @@ class Bridge:
             raise RuntimeError("Configured owner is not in the Telegram allowlist")
         async with aiohttp.ClientSession() as session:
             self.telegram = Telegram(self.token(), session)
-            if self.session_scope.enabled:
+            if self.session_scope.enabled or self.settings_menu is not None:
                 self.telegram = GuardedTelegram(self.telegram, self.owner_allowed)
             me = await self.telegram.call("getMe")
             self.username = me["username"]
+            self.bot_id = me['id']
             expected = self.config.get("expected_bot_username")
             if expected and self.username.lower() != expected.lstrip("@").lower():
                 raise RuntimeError("Bot identity does not match expected_bot_username; no polling started")
@@ -1016,16 +1059,25 @@ class Bridge:
                     raise RuntimeError("Bot already has a webhook; leaving it unchanged")
                 try:
                     scope = {"type": "chat", "chat_id": int(self.owner)}
+                    commands = BOT_COMMANDS
+                    if self.usage is not None:
+                        commands = [*commands, {'command': 'usage', 'description': '查看或开启置顶额度卡'}]
                     registered = await self.telegram.call("getMyCommands", scope=scope)
-                    if registered != BOT_COMMANDS:
-                        await self.telegram.call("setMyCommands", scope=scope, commands=BOT_COMMANDS)
+                    if registered != commands:
+                        await self.telegram.call("setMyCommands", scope=scope, commands=commands)
                         LOG.info("Updated Telegram commands for the allowlisted private chat")
                 except (TelegramError, ConnectionError):
                     LOG.warning("Command menu registration failed; typed commands remain available")
-                tasks = [asyncio.create_task(coro) for coro in (
+                if self.settings_menu is not None:
+                    self.settings_menu.recover()
+                    self.usage.recover()
+                loops = [
                     self.connection_loop(notify), self.poll_loop(), self.input_loop(),
                     self.event_loop(), self.sender_loop(), self.maintenance_loop(),
-                )]
+                ]
+                if self.settings_menu is not None:
+                    loops.extend((self.settings_menu.loop(), self.usage.loop()))
+                tasks = [asyncio.create_task(coro) for coro in loops]
                 try:
                     await asyncio.gather(*tasks)
                 finally:
@@ -1075,4 +1127,6 @@ def main():
 
 
 if __name__ == "__main__":
+    # Menu modules import the same exception types when this file is the entrypoint.
+    sys.modules.setdefault('bridge', sys.modules[__name__])
     main()

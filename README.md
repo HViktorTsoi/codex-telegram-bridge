@@ -7,7 +7,7 @@
 可以把仓库地址和下列文字发给目标机器上的 agent。私有仓库需要先为该机器或 agent 使用的 GitHub 账号配置读取权限；Bot Token、Telegram 用户 ID 和实际会话绑定不在仓库里，需要在目标机器上配置。环境要求见下方“环境”一节。
 
 ```text
-请部署 https://github.com/HViktorTsoi/codex-telegram-bridge，使用 v0.11.65 或更新的稳定版本。
+请部署 https://github.com/HViktorTsoi/codex-telegram-bridge，使用 v0.11.66 或更新的稳定版本。
 
 先阅读 README.md、DEPLOYMENT.md 和 TOPICS.md，检查目标机器的 Python、tmux 和 Codex 服务。
 复用本机已有 Codex app-server，列出并核对我要绑定的原 session；绑定时保持原 thread ID，不新建或 fork。
@@ -92,7 +92,7 @@ python3 -m venv .venv
 
 socket 路径应指向实际使用的已有服务；使用另一个新服务不等于接入桌面上正在使用的会话。配置中的路径需要填写为本机绝对路径。
 
-多会话和本文推荐呈现使用话题模式，优先参考 [config.topics.example.json](config.topics.example.json)，并结合 [.env.example](.env.example) 和 [access.example.json](access.example.json) 创建私有配置。只需旧式单会话连接时才使用 [config.single.example.json](config.single.example.json)；它不提供话题模式的累计完成投递和按钮状态栏。Token、owner ID、socket 路径、原会话 ID 和话题 ID 都需要替换；核对完成后将 `setup_required` 改为 `false`。目录权限使用 `700`，凭据和状态文件使用 `600`。
+多会话和本文推荐呈现使用话题模式，优先参考 [config.topics.example.json](config.topics.example.json)，并结合 [.env.example](.env.example) 和 [access.example.json](access.example.json) 创建私有配置。只绑定一个会话、希望在普通私聊中使用时，参考 [config.single.example.json](config.single.example.json)。设置 `single_chat_menus: true` 后，`/model`、`/effort`、`/speed` 和 `/format` 打开按钮菜单，`/usage` 使用置顶额度卡。累计完成投递和任务状态栏属于话题模式。Token、owner ID、socket 路径、原会话 ID 和话题 ID 都需要替换；核对完成后将 `setup_required` 改为 `false`。目录权限使用 `700`，凭据和状态文件使用 `600`。
 
 绑定已有会话时应先用 `thread/read` 核对标题、ID 和历史，再用 `thread/resume` 恢复同一个 ID。程序不以 `thread/start` 或 `thread/fork` 作为绑定失败后的替代方案。
 
