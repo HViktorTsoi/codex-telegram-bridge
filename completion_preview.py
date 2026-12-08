@@ -1,8 +1,9 @@
 """Durable temporary body previews beside a single live status draft."""
 import hashlib
 import json
+import re
 
-from message_format import formatting_error, normalize_local_links, utf16_size
+from message_format import formatting_error, normalize_local_links, plain_chunks, utf16_size
 
 
 STOP_REQUEST_KEY = 'status_stop_v1:'
@@ -100,11 +101,19 @@ class CompletionPreview:
                 return False
         return True
 
+    def model_settings(self, turn_id):
+        return getattr(self.delivery.bridge, 'status_models', {}).get(turn_id)
+
     @staticmethod
-    def status_markup(status, stop_callback=None, files_callback=None):
-        lines = [line.strip(' ━═─=\t') for line in status.splitlines() if line.strip(' ━═─=\t')]
-        lines = (lines + ['任务已收到。', '处理中。'])[:2]
-        rows = [[{'text': line, 'disabled': {}}] for line in lines]
+    def status_markup(status, stop_callback=None, files_callback=None, *, model_settings=None):
+        heading = status.partition('\n')[0].strip(' ━═─=\t') or '任务已收到。'
+        model_label = '模型待确认'
+        if model_settings:
+            model, effort = model_settings
+            match = re.fullmatch(r'gpt-(\d+(?:\.\d+)*)(?:-([a-z]+))?(?:-\d{4}-\d{2}-\d{2})?', model)
+            short = (match[2] or 'gpt') + match[1] if match else model
+            model_label = next(plain_chunks(f"{short} {effort or '默认'}", 50))
+        rows = [[{'text': label, 'disabled': {}}] for label in (heading, model_label)]
         if files_callback:
             rows[0].append({'text': '📎 文件', 'callback_data': files_callback})
         if stop_callback:
@@ -213,7 +222,8 @@ class CompletionPreview:
             if not body or not body.strip():
                 body = state.get('desired_text') or state.get('sent_text') or '任务已收到。'
                 rich_body = state.get('desired_display_text')
-            markup = self.status_markup(status, self.stop_callback(identity), self.files_callback(identity))
+            markup = self.status_markup(status, self.stop_callback(identity), self.files_callback(identity),
+                                        model_settings=self.model_settings(identity.get('turn_id')))
             return await self.update(telegram, identity, body, reply_markup=markup, _status_bar=True,
                                      rich_body=rich_body)
         except Exception:
