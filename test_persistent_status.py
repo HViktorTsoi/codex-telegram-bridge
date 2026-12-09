@@ -505,7 +505,7 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(history['disable_notification'], True)
         self.assertNotIn('reply_markup', history)
         history_html = history['rich_message']['html']
-        self.assertTrue(history_html.startswith('<details><summary><sub>展开执行过程</sub></summary>'))
+        self.assertTrue(history_html.startswith('<details><summary>展开执行过程</summary>'))
         self.assertTrue(history_html.strip().endswith('</details>'))
         self.assertIn('<h6>过程一 <strong>读取</strong>。</h6>', history_html)
         self.assertNotIn('<footer>', history_html)
@@ -536,7 +536,7 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         attempted, history, final = self.sends()
         attempted_html = attempted[1]['rich_message']['html']
         history_html = history[1]['rich_message']['html']
-        self.assertTrue(attempted_html.startswith('<details><summary><sub>展开执行过程</sub></summary>'))
+        self.assertTrue(attempted_html.startswith('<details><summary>展开执行过程</summary>'))
         self.assertIn('<h6>过程 <strong>摘要</strong>。</h6>', history_html)
         self.assertNotIn('<details', history_html)
         self.assertEqual(history, ('sendRichMessage', dict(attempted[1], rich_message={'html': history_html})))
@@ -553,7 +553,7 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
 
         history, final = self.sends()
         history_html = history[1]['rich_message']['html']
-        self.assertTrue(history_html.startswith('<details><summary><sub>展开执行过程</sub></summary>'))
+        self.assertTrue(history_html.startswith('<details><summary>展开执行过程</summary>'))
         self.assertIn('<table>', history_html)
         self.assertIn('<th>检查项</th>', history_html)
         self.assertIn('<td>通过</td>', history_html)
