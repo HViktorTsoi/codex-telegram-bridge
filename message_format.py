@@ -203,7 +203,7 @@ async def send_output(telegram, *, chat_id, text, rich_text=None, topic_id=None,
                 from preview_footer import render_compact_process
                 html = render_compact_process(markdown, include_structure_only=True)
                 if html:
-                    folded = '<details><summary>展开执行过程</summary>' + html + '</details>'
+                    folded = '<details><summary>[展开执行过程]</summary>' + html + '</details>'
                     payloads[:0] = [{'html': folded}, {'html': html}]
             except Exception:
                 LOG.warning('Compact progress rendering failed; using ordinary Markdown')
