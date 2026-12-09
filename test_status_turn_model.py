@@ -1,6 +1,9 @@
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
+import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -13,7 +16,8 @@ class RolloutTurnModelTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name) / 'sessions'
+        self.root.mkdir()
         self.path = self.root / 'rollout.jsonl'
 
     def write(self, *records):
@@ -41,6 +45,38 @@ class RolloutTurnModelTests(unittest.TestCase):
         with patch('status_turn_model.MAX_TAIL_BYTES', 256):
             self.assertEqual(read_turn_models(str(self.path), 'native', ['older', 'current'], roots=[self.root]),
                              {'current': ('gpt-6.2-sol', 'max')})
+
+    def test_only_native_feedback_for_the_exact_turn_supplies_speed(self):
+        turn_ids = ['fast', 'standard', 'unset', 'unknown']
+        self.write(*(self.context(turn_id, 'gpt-6.2-sol', 'high') for turn_id in turn_ids))
+        database = self.root.parent / 'logs_2.sqlite'
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('CREATE TABLE logs (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, '
+                       'ts_nanos INTEGER NOT NULL, thread_id TEXT, target TEXT NOT NULL, feedback_log_body TEXT)')
+
+            def log(turn_id, tags, *, thread='native', span_thread=None, target='feedback_tags'):
+                body = (f'session_loop{{thread_id={thread}}}:turn{{otel.name="session_task.turn" '
+                        f'thread.id={span_thread or thread} '
+                        f'turn.id={turn_id} model=gpt-6.2-sol}}:session_task.run: '
+                        f'tags_json={json.dumps(tags)}')
+                db.execute('INSERT INTO logs (ts,ts_nanos,thread_id,target,feedback_log_body) VALUES (?,?,?,?,?)',
+                           (int(time.time()), 0, thread, target, body))
+
+            log('fast', {'service_tier': 'priority'})
+            log('standard', {'service_tier': 'default'})
+            log('unset', {'service_tier': 'unset'})
+            log('unknown', {})
+            log('fast-other', {'service_tier': 'default'})
+            log('fast', {'service_tier': 'default'}, thread='other')
+            log('fast', {'service_tier': 'default'}, span_thread='other')
+            log('unknown', {'service_tier': 'priority'}, target='some_other_target')
+
+        self.assertEqual(read_turn_models(str(self.path), 'native', turn_ids, roots=[self.root]), {
+            'fast': ('gpt-6.2-sol', 'high', 'Fast'),
+            'standard': ('gpt-6.2-sol', 'high', 'Standard'),
+            'unset': ('gpt-6.2-sol', 'high', 'Standard'),
+            'unknown': ('gpt-6.2-sol', 'high'),
+        })
 
 
 class StatusTurnModelCacheTests(unittest.IsolatedAsyncioTestCase):
@@ -74,6 +110,28 @@ class StatusTurnModelCacheTests(unittest.IsolatedAsyncioTestCase):
             await models.refresh(finished)
             self.assertEqual(read.call_count, 2)
         self.assertEqual(models.get('turn'), ('gpt-6.1-sol', 'max'))
+
+    async def test_configured_speed_stays_explicit_until_exact_turn_feedback_is_recorded(self):
+        models = StatusTurnModels('native')
+        thread = {'id': 'native', 'path': '/rollout.jsonl', 'model': 'gpt-6.2-sol', 'reasoningEffort': 'max'}
+        models.observe({'thread': thread, 'serviceTier': 'priority'})
+        models.observe({'thread': {'id': 'other'}, 'serviceTier': 'default'})
+        models.observe({'thread': thread})
+        self.assertEqual(models.get(None), ('gpt-6.2-sol', 'max', '设置 Fast'))
+
+        active = [{'id': 'turn', 'status': 'inProgress'}]
+        finished = [{'id': 'turn', 'status': 'completed'}]
+        first_read = {'turn': ('gpt-6.2-sol', 'max')}
+        final_read = {'turn': ('gpt-6.2-sol', 'max', 'Standard')}
+        with patch('status_turn_model.read_turn_models', side_effect=[first_read, final_read]) as read:
+            await models.refresh(active)
+            await models.refresh(active)
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(models.get('turn'), ('gpt-6.2-sol', 'max', '设置 Fast'))
+            await models.refresh(finished)
+            await models.refresh(finished)
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(models.get('turn'), ('gpt-6.2-sol', 'max', 'Standard'))
 
 
 if __name__ == '__main__':

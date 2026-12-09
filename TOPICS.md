@@ -436,7 +436,9 @@ depends on Telegram and the network.
 that same message with cumulative public text and two inline status rows about
 every 15 seconds. When the body is unchanged it edits only the keyboard; no
 separate status bubble is sent. The left labels show the state with compact
-elapsed time and the current turn’s model abbreviation with reasoning effort.
+elapsed time and the current turn’s model abbreviation, reasoning effort and
+recorded speed. If turn-specific speed is unavailable, a verified session
+setting is labeled `设置 Fast` or `设置 Standard`.
 Status labels are disabled buttons. A verified active native turn also gets an exact-turn **⏹ 停止当前任务** button; pending and
 terminal displays do not. Controls validate owner, Bot, message, topic, binding
 and turn before interrupting. Old buttons cannot stop a newer task, uncertain
