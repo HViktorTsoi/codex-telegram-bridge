@@ -464,10 +464,10 @@ failed/interrupted output retains its combined body and corresponding status
 explanation, with only its last packet notifying.
 
 For Rich output, the successful process record is collapsed under the label
-`[展开执行过程]` at the client's default size. When expanded, ordinary paragraphs
-use the smallest native heading size with the theme’s primary text color. Quotes,
-lists, code and tables keep their structure. Packets containing Markdown images
-use ordinary Rich Markdown.
+`[展开执行过程]` at the client's default size, with the words underlined. When
+expanded, ordinary paragraphs use the smallest native heading size with the theme’s
+primary text color. Quotes, lists, code and tables keep their structure. Packets
+containing Markdown images use ordinary Rich Markdown.
 
 Successful text no longer appends “✅ 本轮任务已完成”. The final reply's last
 packet retains the durable terminal keyboard. After an explicit delivery ACK,
