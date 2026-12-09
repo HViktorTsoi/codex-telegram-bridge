@@ -278,7 +278,7 @@ class EchoCompletionTests(unittest.IsolatedAsyncioTestCase):
         for index, (method, params) in enumerate(self.sends()[:-1]):
             self.assertEqual(method, 'sendRichMessage')
             parsed = rich_display(params['rich_message'])
-            text = ''.join(parsed.text).removeprefix('展开执行过程').strip()
+            text = ''.join(parsed.text).removeprefix('[展开执行过程]').strip()
             source = rows[index][1]
             if index == 0:
                 source = source.removeprefix('🖥 你在 Codex 客户端说：\n')
