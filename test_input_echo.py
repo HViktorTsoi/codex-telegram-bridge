@@ -220,7 +220,7 @@ class EchoCompletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<https://example.com> &copy;', ''.join(history.quoted))
         self.assertNotIn('你在 All 说', ''.join(history.quoted))
         self.assertNotIn('你在 Codex 客户端说', ''.join(history.quoted))
-        self.assertEqual([path for tag, path in history.nodes if tag == 'blockquote'], [(), ()])
+        self.assertEqual([path for tag, path in history.nodes if tag == 'blockquote'], [('details',), ('details',)])
         final = markdown_display(calls[-1][1]['rich_message']['markdown'])
         self.assertNotIn('blockquote', [tag for tag, _ in final.nodes])
         self.assertIn('h1', [tag for tag, _ in final.nodes])
@@ -233,11 +233,13 @@ class EchoCompletionTests(unittest.IsolatedAsyncioTestCase):
         self.output('独立最终回复', iid='final')
         self.delivery().seal(self.turn(status='completed'))
         self.failures['sendRichMessage'] = [TelegramError('sendRichMessage', 400, 'invalid HTML'),
+                                            TelegramError('sendRichMessage', 400, 'invalid HTML'),
                                             TelegramError('sendRichMessage', 400, 'invalid Markdown')]
         rows = await self.drain()
         self.assertEqual([text for _, text, _ in rows], [raw, '独立最终回复'])
-        html_attempt, markdown_attempt, plain, final = self.sends()
-        self.assertIn('html', html_attempt[1]['rich_message'])
+        folded_attempt, compact_attempt, markdown_attempt, plain, final = self.sends()
+        self.assertIn('<details>', folded_attempt[1]['rich_message']['html'])
+        self.assertNotIn('<details>', compact_attempt[1]['rich_message']['html'])
         self.assertIn('markdown', markdown_attempt[1]['rich_message'])
         self.assertEqual(plain[0], 'sendMessage')
         self.assertEqual(plain[1]['text'], raw)
@@ -276,7 +278,7 @@ class EchoCompletionTests(unittest.IsolatedAsyncioTestCase):
         for index, (method, params) in enumerate(self.sends()[:-1]):
             self.assertEqual(method, 'sendRichMessage')
             parsed = rich_display(params['rich_message'])
-            text = ''.join(parsed.text).strip()
+            text = ''.join(parsed.text).removeprefix('展开执行过程').strip()
             source = rows[index][1]
             if index == 0:
                 source = source.removeprefix('🖥 你在 Codex 客户端说：\n')
@@ -284,7 +286,7 @@ class EchoCompletionTests(unittest.IsolatedAsyncioTestCase):
             expected = '\n'.join(line.rstrip() for line in source.splitlines()).strip()
             self.assertEqual(''.join(parsed.quoted).strip(), expected)
             self.assertEqual('🖥 你在 Codex 客户端说：' in text, index == 0)
-            self.assertEqual([path for tag, path in parsed.nodes if tag == 'blockquote'], [()])
+            self.assertEqual([path for tag, path in parsed.nodes if tag == 'blockquote'], [('details',)])
             self.assertTrue(params['disable_notification'])
         final = self.sends()[-1][1]
         self.assertEqual(final['rich_message'], {'markdown': '独立最终回复'})

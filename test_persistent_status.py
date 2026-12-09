@@ -486,11 +486,12 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assert_status_keyboard(final, '已完成')
         self.assert_no_drafts()
 
-    async def test_completed_history_uses_small_type_after_restart_and_live_preview_keeps_footer(self):
+    async def test_completed_history_is_folded_after_restart_and_live_preview_keeps_footer(self):
         self.bridges['a'].config['preview_body_style'] = 'footer'
         self.restart()
         self.output('过程一 **读取**。', iid='progress-1')
-        self.output('过程二。[参考](https://example.com)\n\n## 原标题\n\n```text\n样例代码\n```', iid='progress-2')
+        self.output('过程二。[参考](https://example.com)\n\n## 原标题\n\n- 核对代码\n\n'
+                    '```text\n样例代码\n```\n\n| 检查项 | 结果 |\n| --- | --- |\n| 代码 | 通过 |', iid='progress-2')
         await self.update()
         final = '正式结果\n\n' + '数据' * 2000
         self.output(final, iid='final')
@@ -504,12 +505,17 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(history['disable_notification'], True)
         self.assertNotIn('reply_markup', history)
         history_html = history['rich_message']['html']
+        self.assertTrue(history_html.startswith('<details><summary><sub>展开执行过程</sub></summary>'))
+        self.assertTrue(history_html.strip().endswith('</details>'))
         self.assertIn('<h6>过程一 <strong>读取</strong>。</h6>', history_html)
         self.assertNotIn('<footer>', history_html)
         self.assertIn('────────────', history_html)
         self.assertIn('<a href="https://example.com">参考</a>', history_html)
         self.assertIn('<h2>原标题</h2>', history_html)
+        self.assertIn('<li>核对代码</li>', history_html)
         self.assertIn('<pre><code', history_html)
+        self.assertIn('<table>', history_html)
+        self.assertIn('<td>通过</td>', history_html)
         self.assertGreater(len(final_packets), 1)
         self.assertEqual(''.join(packet['rich_message']['markdown'] for packet in final_packets), final)
         self.assertEqual(''.join(text for _, text, _ in rows[1:]), final)
@@ -519,7 +525,7 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assert_status_keyboard(final_tail, '已完成')
         self.assertTrue(all(packet['message_thread_id'] == 42 for packet in (history, *final_packets)))
 
-    async def test_completed_history_html_rejection_retries_same_history_as_rich_markdown(self):
+    async def test_completed_history_fold_rejection_retries_same_history_as_compact_html(self):
         self.delivery().watch(self.turn())
         self.output('过程 **摘要**。', iid='progress')
         self.output('正式 **结果**。', iid='final')
@@ -528,11 +534,31 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
 
         attempted, history, final = self.sends()
-        self.assertIn('<h6>过程', attempted[1]['rich_message']['html'])
-        self.assertEqual(history, ('sendRichMessage', dict(attempted[1], rich_message={'markdown': '过程 **摘要**。'})))
+        attempted_html = attempted[1]['rich_message']['html']
+        history_html = history[1]['rich_message']['html']
+        self.assertTrue(attempted_html.startswith('<details><summary><sub>展开执行过程</sub></summary>'))
+        self.assertIn('<h6>过程 <strong>摘要</strong>。</h6>', history_html)
+        self.assertNotIn('<details', history_html)
+        self.assertEqual(history, ('sendRichMessage', dict(attempted[1], rich_message={'html': history_html})))
         self.assertEqual(final[1]['rich_message'], {'markdown': '正式 **结果**。'})
         self.assertEqual(len(self.messages), 2)
         self.assert_status_keyboard(final[1], '已完成')
+
+    async def test_completed_history_with_only_structured_blocks_is_folded(self):
+        self.delivery().watch(self.turn())
+        self.output('| 检查项 | 结果 |\n| --- | --- |\n| 格式 | 通过 |', iid='progress')
+        self.output('正式结果。', iid='final')
+        self.delivery().seal(self.turn(status='completed'))
+        await self.drain()
+
+        history, final = self.sends()
+        history_html = history[1]['rich_message']['html']
+        self.assertTrue(history_html.startswith('<details><summary><sub>展开执行过程</sub></summary>'))
+        self.assertIn('<table>', history_html)
+        self.assertIn('<th>检查项</th>', history_html)
+        self.assertIn('<td>通过</td>', history_html)
+        self.assertTrue(history_html.strip().endswith('</details>'))
+        self.assertEqual(final[1]['rich_message'], {'markdown': '正式结果。'})
 
     async def test_completed_history_in_plain_mode_stays_plain(self):
         self.bridges['a'].store.set('output_format', 'plain')

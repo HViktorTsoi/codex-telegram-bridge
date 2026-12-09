@@ -15,12 +15,13 @@ def render_footer_markdown(markdown):
     return _render_progress_markdown(markdown, 'footer', media_as_text=True)
 
 
-def render_compact_process(markdown):
+def render_compact_process(markdown, *, include_structure_only=False):
     # H6 uses the client's primary text color at its smallest heading size.
-    return _render_progress_markdown(markdown, 'h6', media_as_text=False)
+    return _render_progress_markdown(markdown, 'h6', media_as_text=False,
+                                     include_structure_only=include_structure_only)
 
 
-def _render_progress_markdown(markdown, paragraph_tag, *, media_as_text):
+def _render_progress_markdown(markdown, paragraph_tag, *, media_as_text, include_structure_only=False):
     """Render ordinary paragraphs while leaving structured blocks intact."""
     from markdown_it import MarkdownIt
 
@@ -46,6 +47,6 @@ def _render_progress_markdown(markdown, paragraph_tag, *, media_as_text):
             alignment = style.removeprefix('text-align:').strip(' ;')
             if alignment in ('left', 'center', 'right'):
                 token.attrSet('align', alignment)
-    if not media_as_text and not styled:
+    if not media_as_text and not styled and not include_structure_only:
         return None
     return parser.renderer.render(tokens, parser.options, env)
