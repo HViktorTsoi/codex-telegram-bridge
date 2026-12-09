@@ -302,8 +302,9 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
     async def test_status_labels_and_controls_follow_each_topics_current_turn(self):
         self.now = 5000
         a_bridge, b_bridge = self.bridges['a'], self.bridges['b']
-        a_bridge.status_models = {'a-work': ('gpt-6.2-sol', 'max'), 'b-work': ('gpt-6.2-astra', 'high')}
-        b_bridge.status_models = {'b-work': ('gpt-6.2-astra', 'medium')}
+        a_bridge.status_models = {'a-work': ('gpt-6.2-sol', 'max', 'Fast'),
+                                 'b-work': ('gpt-6.2-astra', 'high', 'Fast')}
+        b_bridge.status_models = {'b-work': ('gpt-6.2-astra', 'medium', 'Standard')}
         a_bridge.files_menu = SimpleNamespace(entry_callback=lambda bridge: 'files:' + bridge.target['key'])
         self.output()
         self.output('B 的工作文本', tid='b-work', name='b')
@@ -319,9 +320,9 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.messages[a_mid]['message_thread_id'], 42)
         self.assertEqual(self.messages[b_mid]['message_thread_id'], 84)
         self.assertEqual(a_rows[0][0], {'text': '正在工作 5m3s', 'disabled': {}})
-        self.assertEqual(a_rows[1][0], {'text': 'sol6.2 max', 'disabled': {}})
+        self.assertEqual(a_rows[1][0], {'text': 'sol6.2 max · Fast', 'disabled': {}})
         self.assertEqual(b_rows[0][0], {'text': '正在工作 1h2m3s', 'disabled': {}})
-        self.assertEqual(b_rows[1][0], {'text': 'astra6.2 medium', 'disabled': {}})
+        self.assertEqual(b_rows[1][0], {'text': 'astra6.2 medium · Standard', 'disabled': {}})
         self.assertEqual(a_rows[0][1], {'text': '📎 文件', 'callback_data': 'files:a'})
         self.assertEqual(a_rows[1][1]['text'], '⏹ 停止当前任务')
         stop_callback = a_rows[1][1]['callback_data']
@@ -455,7 +456,7 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assert_no_drafts()
 
     async def test_final_reply_keeps_terminal_keyboard_before_temporary_preview_is_deleted(self):
-        self.bridges['a'].status_models = {'a-work': ('gpt-6.2-sol', 'max')}
+        self.bridges['a'].status_models = {'a-work': ('gpt-6.2-sol', 'max', 'Standard')}
         self.output('正式结果内容')
         await self.update()
         mid = self.delivery().body_preview.load(self.identity())['message_id']
@@ -473,7 +474,7 @@ class PersistentStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assert_status_keyboard(final, '已完成')
         labels = final['reply_markup']['inline_keyboard']
         self.assertEqual(labels[0][0]['text'], '✅ 已完成 1s')
-        self.assertEqual(labels[1][0]['text'], 'sol6.2 max')
+        self.assertEqual(labels[1][0]['text'], 'sol6.2 max · Standard')
         self.assertEqual(len(labels[1]), 1)
         final_index = next(i for i,(method,p) in enumerate(self.calls)
                            if method in ('sendMessage','sendRichMessage') and p.get('disable_notification') is not True)
