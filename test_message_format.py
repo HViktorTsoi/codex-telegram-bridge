@@ -188,11 +188,15 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                       TelegramError('sendRichMessage', 429, 'Too Many Requests'),
                       TelegramError('sendRichMessage', 500, 'Internal Server Error'),
                       ConnectionError('response unknown')]:
-            with self.subTest(error=type(error).__name__, code=getattr(error, 'code', None)):
-                tg = self.telegram(error)
-                with self.assertRaises(type(error)):
-                    await send_output(tg, chat_id='123', topic_id=42, text='source', rich_text='source')
-                self.assertEqual(len(tg.calls), 1)
+            for compact in (False, True):
+                with self.subTest(error=type(error).__name__, code=getattr(error, 'code', None), compact=compact):
+                    tg = self.telegram(error)
+                    with self.assertRaises(type(error)):
+                        await send_output(tg, chat_id='123', topic_id=42, text='source', rich_text='source',
+                                          compact_paragraphs=compact)
+                    self.assertEqual(len(tg.calls), 1)
+                    if compact:
+                        self.assertIn('<details>', tg.calls[0][1]['rich_message']['html'])
 
     async def test_plain_delivery_keeps_body_verbatim_without_legacy_title(self):
         tg = self.telegram()
